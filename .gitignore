@@ -1,0 +1,36 @@
+# ── Local / IDE / secrets ─────────────────────────────────────────────────────
+.claude/
+.remember/
+.venv/
+CLAUDE.md
+
+# ── Python build & cache ─────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# ── OS ───────────────────────────────────────────────────────────────────────
+.DS_Store
+
+# ── Large local datasets (see data/README.md) ────────────────────────────────
+data/weather/
+data/thermal_optional/
+
+# ── ML logs & artifacts (regenerate with offline_pipeline) ─────────────────────
+logs/ml/
+
+# Model bundles (large; metrics *.json may still be tracked)
+models/**/*.joblib
+
+# ── scripts: utilities not shipped (keep README if present) ─────────────────
+scripts/*
+!scripts/README.md
+
+# ── Legacy staging (if recreated) ───────────────────────────────────────────────
+data/_staging/
+
+# -- Weekly report files ───────────────────────────────────────────────────────
+weekly_report.md

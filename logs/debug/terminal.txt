@@ -1,0 +1,66 @@
+pp@pp:~/Desktop/smartBinocular $ python -m smartbinocular
+Đang khởi động camera...
+[5:01:36.175683715] [2514]  INFO Camera camera_manager.cpp:297 libcamera v0.0.5+83-bde9b04f
+[5:01:36.204655619] [2515]  INFO RPI vc4.cpp:437 Registered camera /base/soc/i2c0mux/i2c@1/imx290@1a to Unicam device /dev/media0 and ISP device /dev/media2
+[5:01:36.204753229] [2515]  INFO RPI pipeline_base.cpp:1101 Using configuration file '/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml'
+[5:01:36.212162750] [2514]  INFO Camera camera.cpp:1033 configuring streams: (0) 640x480-RGB888 (1) 1280x720-SRGGB12_CSI2P
+[5:01:36.212866854] [2515]  INFO RPI vc4.cpp:565 Sensor: /base/soc/i2c0mux/i2c@1/imx290@1a - Selected sensor format: 1280x720-SRGGB12_1X12 - Selected unicam format: 1280x720-pRCC
+WARNING:root:MI48         FRAME_MODE: 0x0 (expected 0x20)
+WARNING:root:MI48         STATUS: 0x20 (expected 0x0)
+WARNING:root:MI48         FRAME_RATE: 0x0 (expected 0x4)
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+ERROR:smartbinocular.hardware:ThermalCapture frame error: OpenCV(4.11.0) /io/opencv/modules/core/src/minmax.cpp:1547: error: (-215:Assertion failed) func != 0 in function 'minMaxIdx'
+
+ERROR:smartbinocular.hardware:ThermalCapture frame error: OpenCV(4.11.0) /io/opencv/modules/core/src/minmax.cpp:1547: error: (-215:Assertion failed) func != 0 in function 'minMaxIdx'
+
+ERROR:smartbinocular.hardware:ThermalCapture frame error: OpenCV(4.11.0) /io/opencv/modules/core/src/minmax.cpp:1547: error: (-215:Assertion failed) func != 0 in function 'minMaxIdx'
+
+ERROR:smartbinocular.hardware:ThermalCapture frame error: OpenCV(4.11.0) /io/opencv/modules/core/src/minmax.cpp:1547: error: (-215:Assertion failed) func != 0 in function 'minMaxIdx'
+
+ERROR:smartbinocular.hardware:ThermalCapture frame error: OpenCV(4.11.0) /io/opencv/modules/core/src/minmax.cpp:1547: error: (-215:Assertion failed) func != 0 in function 'minMaxIdx'
+
+ERROR:smartbinocular.hardware:ThermalCapture frame error: OpenCV(4.11.0) /io/opencv/modules/core/src/minmax.cpp:1547: error: (-215:Assertion failed) func != 0 in function 'minMaxIdx'
+pp@pp:~/Desktop $ python3 optimized.py
+Đang khởi động camera...
+[5:05:57.341578249] [2561]  INFO Camera camera_manager.cpp:297 libcamera v0.0.5+83-bde9b04f
+[5:05:57.367534279] [2562]  INFO RPI vc4.cpp:437 Registered camera /base/soc/i2c0mux/i2c@1/imx290@1a to Unicam device /dev/media0 and ISP device /dev/media2
+[5:05:57.367620278] [2562]  INFO RPI pipeline_base.cpp:1101 Using configuration file '/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml'
+[5:05:57.375707293] [2561]  INFO Camera camera.cpp:1033 configuring streams: (0) 640x480-RGB888 (1) 1280x720-SRGGB12_CSI2P
+[5:05:57.376517415] [2562]  INFO RPI vc4.cpp:565 Sensor: /base/soc/i2c0mux/i2c@1/imx290@1a - Selected sensor format: 1280x720-SRGGB12_1X12 - Selected unicam format: 1280x720-pRCC
+WARNING:root:MI48         FRAME_MODE: 0x0 (expected 0x20)
+WARNING:root:MI48         STATUS: 0x20 (expected 0x0)
+WARNING:root:MI48         FRAME_RATE: 0x0 (expected 0x4)
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+WARNING:root:MI48         Non-zero STATUS: 0x20
+WARNING:root:MI48         Boot up in progress
+[fusion] Lưu fusion_captures tại (cwd không ghi được): /home/pp/fusion_captures
+============================================================
+  1 = IMX (NIR)   2 = Thermal (3DNR)   3 = Fusion (NIR+Thermal)
+  NIR: raw khi sáng (Schmitt), grayscale+enhance khi tối
+  R = raw/processed   S = Save   A = Auto   +/- = trọng số pha trộn (Fusion)   Q = Thoát
+  (C4 + A6b blend + D2 tự động; HUD [JERK]/[GLARE] khi có)
+  Metrics → JSON cạnh ảnh; báo cáo phiên: /home/pp/fusion_captures/metrics/session_*.json (khi Q)
+  Tier S+: A1 bearing @tâm (FOV≈52.0°×40.0°) | temporal loá(profile=handheld_pan) | trần L≤242 | S6 quality gate
+  Manifest: /home/pp/fusion_captures/metrics/manifest_20260408T235737_568978ab4f.json
+============================================================
+[PERF] FPS est before=13.62 after=13.65 (saved~0.183ms/frame; glare~0.000ms jerk~0.183ms)

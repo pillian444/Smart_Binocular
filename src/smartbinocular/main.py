@@ -1,0 +1,1413 @@
+#!/usr/bin/env python3
+"""
+main.py — SmartBinocular fusion pipeline entry point.
+
+Refactored from fusion_live_optimized.py with the following bug fixes applied:
+  1. Double IIR blend: temporal_glare.process() then shake.process() both applied IIR.
+     Fix: pass soft_motion_active=True (or _temporal_blend_applied=True) to shake to skip its blend.
+  2. Dead code: GradientThermalFusion instantiation removed (class kept in thermal_pipeline.py).
+  3. Merge LAB passes: display_grade_and_cap_bgr() replaces sequential grade + cap calls.
+  4. Triple BGR2GRAY: nir_compute_gray_cached() provides shared downscaled gray for std/glare.
+  5. Double nir_glare_eval: result cached from ENV auto_rule block, reused in display path.
+  6. np.stack broadcast: mask_f[:, :, np.newaxis] replaces np.stack([mask_f]*3, axis=-1).
+  7. _write_capture_meta moved out of while loop as module-level function.
+
+Run: python3 main.py
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import signal as sig_module
+import sys
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+import cv2 as cv
+
+from smartbinocular.config import (
+    CONFIG,
+    DEFAULT_DISPLAY_FOV_H_DEG,
+    DEFAULT_DISPLAY_FOV_V_DEG,
+    HOMOGRAPHY_PATH,
+    TIER_S_DISPLAY_L_MAX,
+    _configure_opencv_runtime,
+    _opt_log,
+    resolve_optimization_profile,
+)
+from smartbinocular.metrics import (
+    ThesisRunMetrics,
+    _metrics_write_json,
+    build_experiment_context,
+    metrics_write_run_manifest,
+)
+from smartbinocular.env_presets import (
+    ENV_PRESETS,
+    EnvPresetController,
+    _format_env_apply_log,
+    apply_e1_overrides,
+    infer_env_tags_auto_rule,
+    merge_opt_cfg_with_preset,
+    restore_e1_from_snapshot,
+    select_env_preset_from_tags,
+    snapshot_e1_defaults,
+)
+from smartbinocular.thermal_pipeline import (
+    ThermalAnomalyDetectorLite,
+    ThermalMADAnomalyDetector,
+    ThermalProcessor,
+    thermal_agc,
+    thermal_edge_enhance,
+    thermal_glare_hud_should_apply,
+)
+from smartbinocular.nir_pipeline import (
+    HybridNIREnhancer,
+    _nir_glare_metrics_from_gray,
+    _nir_mean_brightness_bgr,
+    _nir_gray_std_quick,
+    nir_anti_glare_bgr,
+    nir_compute_gray_cached,
+    nir_glare_allowed,
+    nir_glare_eval,
+)
+from smartbinocular.display_pipeline import (
+    DisplayTemporalGlareBlend,
+    display_grade_and_cap_bgr,
+)
+from smartbinocular.feature_extractor import FeatureExtractor
+from smartbinocular.feature_schema import ENV_CLASS_TO_INT, ENV_INT_UNKNOWN
+from smartbinocular.motion import (
+    DisplayShakeReducerLite,
+    JerkGate,
+    OpsecLocalOnly,
+    SparseOpticalFlowMotion,
+)
+from smartbinocular.hardware import (
+    THERMAL_COLORMAP,
+    NIRCapture,
+    ThermalCapture,
+    _capture_hardware_idle_flags,
+    bearing_hv_deg_from_uv,
+    ensure_fusion_capture_dirs,
+    load_homography,
+    sector_from_bearing_deg,
+    _HAS_HARDWARE,
+)
+from smartbinocular.utils import (
+    FPSCounter,
+    StreamSkewQualityGate,
+    FrameCache,
+    build_frame_cache,
+    CaptureIntegrityChain,
+    dhash,
+    MLLogger,
+)
+
+
+# Task 1.9: module-level capture integrity chain (initialised in main())
+_capture_chain: Optional[CaptureIntegrityChain] = None
+
+# ── Module-level capture meta writer (Bug fix #7: moved out of loop) ──────────
+
+def write_capture_meta(
+    path_png: str,
+    trigger: str,
+    *,
+    mode: str,
+    show_raw: Dict[str, bool],
+    jerk_gate: JerkGate,
+    glare_nir: bool,
+    glare_th: bool,
+    soft_motion_active: bool,
+    cfg: Dict[str, Any],
+    env_stable_for_hud: str,
+    skew_quality: str,
+    skew_ms: Optional[float],
+    phase1_alert_enabled: bool,
+    sector_alert_text: str,
+    phase1_e1_enabled: bool,
+    phase1_blobs: List[Dict[str, Any]],
+    thesis_metrics: ThesisRunMetrics,
+    fps: float,
+    alpha: float,
+    nir_brightness: Optional[float],
+    nir_b_ema: Optional[float],
+    nir_use_raw_auto: bool,
+    nir_enhancer: HybridNIREnhancer,
+    bear_h: float,
+    bear_v: float,
+    frame: Optional[np.ndarray] = None,
+) -> None:
+    """Write capture JSON metadata alongside the PNG. Module-level to avoid closure-per-frame."""
+    if mode == "imx":
+        srt = bool(show_raw.get("imx"))
+    elif mode == "fusion":
+        srt = bool(show_raw.get("imx"))
+    else:
+        srt = bool(show_raw.get("thermal"))
+    tag_list = []
+    if jerk_gate.active:
+        tag_list.append("JERK")
+    if glare_nir or glare_th:
+        tag_list.append("GLARE")
+    if soft_motion_active:
+        tag_list.append("SOFT_MOTION")
+    if bool(cfg.get("opt_haze_preset", False)):
+        tag_list.append("HAZE")
+    if str(cfg.get("env_mode", "off")).strip().lower() != "off":
+        tag_list.append(f"ENV_{env_stable_for_hud}")
+    if skew_quality != "GOOD":
+        tag_list.append(f"SYNC_{skew_quality}")
+    if phase1_alert_enabled and sector_alert_text and mode in ("thermal", "fusion"):
+        tag_list.append(f"SECTOR_{sector_alert_text}")
+    if mode in ("thermal", "fusion") and phase1_e1_enabled:
+        tag_list.append(f"DET{len(phase1_blobs)}")
+    meta = thesis_metrics.build_capture_meta(
+        image_filename=os.path.basename(path_png),
+        trigger=trigger,
+        mode=mode,
+        fps=fps,
+        alpha=alpha,
+        nir_brightness=nir_brightness,
+        nir_b_ema=nir_b_ema if mode in ("imx", "fusion") else None,
+        nir_use_raw_auto=nir_use_raw_auto if mode in ("imx", "fusion") else None,
+        show_raw_toggle=srt,
+        is_night_mode=nir_enhancer.is_night_mode if mode in ("imx", "fusion") else False,
+        jerk_active=jerk_gate.active,
+        glare_nir=glare_nir,
+        glare_th=glare_th,
+        tags_hud=tag_list,
+        bearing_h_deg=bear_h,
+        bearing_v_deg=bear_v,
+        stream_skew_ms=skew_ms,
+        skew_quality=skew_quality,
+    )
+    # Task 1.9: dHash + HMAC integrity chain
+    if frame is not None and _capture_chain is not None:
+        meta["frame_dhash"] = dhash(frame)
+        _capture_chain.sign(meta)
+    _metrics_write_json(path_png.replace(".png", ".json"), meta)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    # ── CLI argument parsing ───────────────────────────────────────────────────
+    # Default: không truyền flag → hành vi giữ nguyên như trước.
+    import argparse
+    _parser = argparse.ArgumentParser(
+        prog="smartbinocular",
+        description="SmartBinocular — NIR + Thermal fusion pipeline",
+    )
+    _parser.add_argument(
+        "--pipeline",
+        choices=["default", "lean"],
+        default=None,
+        help="Pipeline profile. 'lean' disables LK, E1, MAD để giảm CPU load.",
+    )
+    _parser.add_argument(
+        "--no-lk",
+        dest="no_lk",
+        action="store_true",
+        default=False,
+        help="Tắt LK sparse optical flow (chỉ dùng cho ML Phase 3+, không ảnh hưởng display).",
+    )
+    _parser.add_argument(
+        "--no-e1",
+        dest="no_e1",
+        action="store_true",
+        default=False,
+        help="Tắt E1 anomaly detector (tắt cứng, không thể toggle lúc chạy).",
+    )
+    _parser.add_argument(
+        "--no-mad",
+        dest="no_mad",
+        action="store_true",
+        default=False,
+        help="Tắt MAD anomaly detector (có thể dùng độc lập với --no-e1).",
+    )
+    _args = _parser.parse_args()
+
+    global _capture_chain
+    cfg = CONFIG
+    _configure_opencv_runtime(cfg)
+
+    # ── Lean pipeline flags ────────────────────────────────────────────────────
+    # Ưu tiên: CLI arg > config key > default False.
+    # --pipeline lean bật tất cả cờ lean cùng lúc.
+    _lean_lk: bool = (
+        bool(cfg.get("lean_disable_lk", False))
+        or (_args.pipeline == "lean")
+        or _args.no_lk
+    )
+    _lean_e1: bool = (
+        bool(cfg.get("lean_disable_e1", False))
+        or (_args.pipeline == "lean")
+        or _args.no_e1
+    )
+    _lean_mad: bool = (
+        bool(cfg.get("lean_disable_mad", False))
+        or (_args.pipeline == "lean")
+        or _args.no_mad
+    )
+
+    if not _HAS_HARDWARE:
+        print("Hardware not available. Run on Raspberry Pi with Picamera2 and spidev/smbus installed.")
+        sys.exit(1)
+
+    _hpath_raw = cfg.get("homography_path", str(HOMOGRAPHY_PATH))
+    _hpath = os.path.abspath(_hpath_raw) if not os.path.isabs(_hpath_raw) else _hpath_raw
+    if not os.path.exists(_hpath):
+        # Fall back to the package-bundled asset
+        _hpath = str(HOMOGRAPHY_PATH)
+    if not os.path.exists(_hpath):
+        print(
+            "Homography file not found. "
+            "Please run calibration or provide homography.json in the assets directory."
+        )
+        sys.exit(1)
+    homography_path = _hpath
+
+    H, thermal_size, nir_size, fov_h_meta, fov_v_meta = load_homography(homography_path)
+    nir_w, nir_h = nir_size
+    display_size = (int(cfg.get("display_width", 800)), int(cfg.get("display_height", 480)))
+    alpha = float(cfg.get("fusion_alpha", 0.55))
+    exp_context = build_experiment_context(cfg)
+    opt_cfg_base = resolve_optimization_profile(
+        str(cfg.get("opt_profile", "baseline")),
+        bool(cfg.get("opt_haze_preset", False)),
+        not bool(cfg.get("opt_disable_profiles", False)),
+    )
+    opt_runtime_config = {
+        "profile": opt_cfg_base["name"],
+        "profiles_enabled": bool(not cfg.get("opt_disable_profiles", False)),
+        "haze_preset": bool(cfg.get("opt_haze_preset", False)),
+        "debug": bool(cfg.get("debug", False)),
+        "s6_quality_gate_enabled": bool(not cfg.get("opt_disable_s6_quality_gate", False)),
+        "fix_nir_motion_gating": bool(cfg.get("fix_nir_motion_gating", True)),
+        "fix_thermal_detail_preserve": bool(cfg.get("fix_thermal_detail_preserve", True)),
+        "env_mode": str(cfg.get("env_mode", "off")),
+        "opencv_num_threads": int(cfg.get("opencv_num_threads", 4)),
+        "opencv_disable_opencl": bool(cfg.get("opencv_disable_opencl", True)),
+        "nir_capture_fps": float(cfg.get("nir_capture_fps", 60.0)),
+        "nir_brightness_subsample": int(cfg.get("nir_brightness_subsample", 4)),
+        "skip_thermal_reprocess_when_same_timestamp": bool(
+            cfg.get("skip_thermal_reprocess_when_same_timestamp", True)
+        ),
+        "pause_thermal_capture_when_imx_only": bool(cfg.get("pause_thermal_capture_when_imx_only", True)),
+        "pause_nir_capture_when_thermal_only": bool(cfg.get("pause_nir_capture_when_thermal_only", False)),
+    }
+
+    fov_h = float(fov_h_meta) if fov_h_meta is not None else DEFAULT_DISPLAY_FOV_H_DEG
+    fov_v = float(fov_v_meta) if fov_v_meta is not None else DEFAULT_DISPLAY_FOV_V_DEG
+    display_l_max = int(opt_cfg_base["display_l_max"])
+    temporal_glare = DisplayTemporalGlareBlend(prev_weight=float(opt_cfg_base["temporal_prev_weight"]))
+    skew_gate = StreamSkewQualityGate()
+
+    thermal_proc = ThermalProcessor(
+        warmup=40,
+        anti_glare=True,
+        thermal_high_pct=float(opt_cfg_base["thermal_high_pct"]),
+        thermal_saturate_at=float(opt_cfg_base["thermal_saturate_at"]),
+        thermal_gamma=float(opt_cfg_base["thermal_gamma"]),
+        thermal_floor=float(opt_cfg_base["thermal_floor"]),
+        thermal_fg_threshold=float(opt_cfg_base["thermal_fg_threshold"]),
+        thermal_edge_strength=float(opt_cfg_base["thermal_edge_strength"]),
+        thermal_agc_low_pct=float(opt_cfg_base["thermal_agc_low_pct"]),
+        thermal_agc_high_pct=float(opt_cfg_base["thermal_agc_high_pct"]),
+        detail_preserve_detect=bool(cfg.get("fix_thermal_detail_preserve", True)),
+        detect_raw_mix=float(cfg.get("thermal_detect_raw_mix", 0.55)),
+        detail_grad_threshold=float(cfg.get("thermal_detail_grad_threshold", 9.0)),
+        detail_threshold_relax=float(cfg.get("thermal_detail_threshold_relax", 3.0)),
+        detect_use_anti_glare=bool(cfg.get("thermal_detect_use_anti_glare", False)),
+        thermal_3dnr_alpha=float(cfg.get("thermal_3dnr_alpha", 0.65)),
+        bilateral_display_enable=bool(cfg.get("thermal_bilateral_display_enable", True)),
+        bilateral_d=int(cfg.get("thermal_bilateral_d", 5)),
+        bilateral_sigma_color=float(cfg.get("thermal_bilateral_sigma_color", 15.0)),
+        bilateral_sigma_space=float(cfg.get("thermal_bilateral_sigma_space", 5.0)),
+    )
+    _fusion_hm_inter = (
+        cv.INTER_CUBIC
+        if str(cfg.get("fusion_heatmap_interpolation", "cubic")).lower() == "cubic"
+        else cv.INTER_LINEAR
+    )
+    nir_enhancer = HybridNIREnhancer(
+        proc_w=320,
+        proc_h=240,
+        patch_size=5,
+        update_rate=8,
+        detail_strength=float(cfg.get("nir_enhancer_detail_strength", 0.25)),
+        clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
+    )
+    # Bug fix #2: GradientThermalFusion instantiation removed (dead code).
+    # The class is kept in thermal_pipeline.py for future use.
+
+    fps_counter = FPSCounter()
+    jerk_gate = JerkGate(
+        diff_threshold=8.5,
+        hold_frames=12,
+        consecutive_frames=2,
+        percentile=94.0,
+        max_side=128,
+        near_active_ratio=float(np.clip(float(cfg.get("nir_soft_motion_ratio", 0.62)), 0.2, 1.0)),
+        lite_mode=bool(cfg.get("perf_jerk_lite", True)),
+        perf_benchmark_samples=int(cfg.get("perf_benchmark_samples", 24)),
+    )
+    opsec = OpsecLocalOnly(enabled=False)
+    shake = DisplayShakeReducerLite(mode="blend", blend_current_weight=0.50)
+
+    phase1_e1_enabled = bool(cfg.get("feature_e1_enable", True))
+    phase1_alert_enabled = bool(cfg.get("feature_alert_enable", False))
+    phase1_detect_interval = int(max(1, int(cfg.get("feature_e1_detect_interval", 2))))
+    e1_detector = ThermalAnomalyDetectorLite(
+        local_kernel=int(cfg.get("feature_e1_local_kernel", 5)),
+        z_thresh=float(cfg.get("feature_e1_z_thresh", 1.25)),
+        heat_thresh=float(cfg.get("feature_e1_heat_thresh", 46.0)),
+        min_area=int(cfg.get("feature_e1_min_area", 10)),
+        raw_mix=float(cfg.get("feature_e1_raw_mix", 0.45)),
+    )
+    e1_defaults_snapshot = snapshot_e1_defaults(e1_detector)
+
+    # ── E1 runtime toggle state ────────────────────────────────────────────────
+    # _e1_runtime_enabled: có thể toggle lúc chạy bằng phím 'e' (hoặc nút GPIO sau này).
+    # Nếu _lean_e1=True (CLI --no-e1), E1 tắt cứng và toggle không có tác dụng.
+    # Interface để gắn hardware button sau: đặt _e1_runtime_enabled = True/False từ callback.
+    _e1_runtime_enabled: bool = True  # mặc định bật; phím 'e' toggle trong vòng lặp
+
+    # Task 1.7: sparse LK optical flow (alongside JerkGate, for ML features)
+    lk_flow = SparseOpticalFlowMotion(max_points=20, refresh_interval=15)
+    # Task 1.8: MAD anomaly detector (upgraded E1)
+    mad_detector = ThermalMADAnomalyDetector(
+        mad_z_thresh=float(cfg.get("feature_e1_mad_z_thresh", 3.5)),
+        temporal_window=int(cfg.get("feature_e1_mad_temporal_window", 3)),
+        min_area=int(cfg.get("feature_e1_min_area", 10)),
+    )
+    env_fallback = str(cfg.get("env_fallback_preset", "default"))
+    env_controller = EnvPresetController(
+        fallback=env_fallback if env_fallback in ENV_PRESETS else "default",
+        hysteresis_frames=int(cfg.get("env_hysteresis_frames", 18)),
+    )
+    prev_env_stable: Optional[str] = None
+
+    def _map_thermal_raw_to_display_xy(x_raw: float, y_raw: float, raw_w: int, raw_h: int):
+        if raw_w <= 1 or raw_h <= 1:
+            return 0, 0
+        xr = (raw_w - 1) - float(x_raw)
+        yr = (raw_h - 1) - float(y_raw)
+        xd = int(round(np.clip(xr * (display_size[0] / float(raw_w - 1)), 0, display_size[0] - 1)))
+        yd = int(round(np.clip(yr * (display_size[1] / float(raw_h - 1)), 0, display_size[1] - 1)))
+        return xd, yd
+
+    def _map_thermal_raw_to_display_xy_fusion(x_raw: float, y_raw: float, raw_w: int, raw_h: int):
+        if raw_w <= 1 or raw_h <= 1:
+            return 0, 0
+        sx = thermal_size[0] / float(raw_w)
+        sy = thermal_size[1] / float(raw_h)
+        xt = float(x_raw) * sx
+        yt = float(y_raw) * sy
+        xt = (thermal_size[0] - 1) - xt
+        yt = (thermal_size[1] - 1) - yt
+        pt = np.array([[[xt, yt]]], dtype=np.float32)
+        try:
+            pnir = cv.perspectiveTransform(pt, H)[0, 0]
+            xn = float(np.clip(pnir[0], 0, nir_w - 1))
+            yn = float(np.clip(pnir[1], 0, nir_h - 1))
+        except cv.error:
+            xn, yn = 0.0, 0.0
+        xd = int(round(np.clip(xn * (display_size[0] / float(nir_w)), 0, display_size[0] - 1)))
+        yd = int(round(np.clip(yn * (display_size[1] / float(nir_h)), 0, display_size[1] - 1)))
+        return xd, yd
+
+    # Camera threads
+    thermal_cap = ThermalCapture(
+        flip_h=bool(cfg.get("thermal_flip", False)),
+        blur_ksize=int(cfg.get("thermal_capture_blur_ksize", 1)),
+    )
+    nir_cap = NIRCapture(
+        no_rgb2bgr=not bool(cfg.get("nir_rgb2bgr", False)),
+        nir_fps=float(cfg.get("nir_capture_fps", 60.0)),
+    )
+
+    def on_signal(sig, frame):
+        thermal_cap.stop()
+        nir_cap.stop()
+        sys.exit(0)
+    sig_module.signal(sig_module.SIGINT, on_signal)
+    sig_module.signal(sig_module.SIGTERM, on_signal)
+
+    print("Đang khởi động camera...")
+    thermal_cap.start()
+    nir_cap.start()
+    time.sleep(2)
+
+    save_dir, metrics_dir = ensure_fusion_capture_dirs()
+    # Task 1.9: initialise capture integrity chain with device-local key
+    _capture_chain = CaptureIntegrityChain(key_path=os.path.join(save_dir, ".session_key"))
+    session_id = time.strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:10]
+    metrics_write_run_manifest(
+        os.path.join(metrics_dir, f"manifest_{session_id}.json"),
+        session_id=session_id,
+        homography_path=os.path.abspath(homography_path),
+        display_size=(display_size[0], display_size[1]),
+        fov_deg=(fov_h, fov_v),
+        tier_s_flags={
+            "S1_bearing_hud": True,
+            "S2_run_manifest": True,
+            "S3_temporal_glare": True,
+            "S4_display_luminance_cap": True,
+            "S6_stream_timestamp_skew": True,
+            "S5_battery": False,
+        },
+        extra={
+            "experiment_context": exp_context,
+            "optimization_config": opt_runtime_config,
+        },
+    )
+    _ml_log_enabled = bool(cfg.get("ML_LOG_ENABLED", False))
+    ml_logger: Optional[MLLogger] = None
+    ml_feature_extractor: Optional[FeatureExtractor] = None
+    if _ml_log_enabled:
+        _mld_raw = str(cfg.get("ML_LOG_DIR", "logs/ml"))
+        _ml_log_dir = _mld_raw if os.path.isabs(_mld_raw) else os.path.abspath(_mld_raw)
+        os.makedirs(_ml_log_dir, exist_ok=True)
+        _ml_log_path = os.path.join(_ml_log_dir, f"live_{session_id}.jsonl")
+        ml_logger = MLLogger(_ml_log_path, buffer_size=100, flush_interval_s=30.0)
+        ml_feature_extractor = FeatureExtractor()
+        print(f"  [ML] logging features → {_ml_log_path} (interval={int(cfg.get('ML_LOG_INTERVAL', 5))} frames)")
+    cv.namedWindow("SmartBinocular", cv.WINDOW_NORMAL)
+    cv.resizeWindow("SmartBinocular", *display_size)
+
+    # S1: mốc góc mặc định = tâm màn; click trái = chọn pixel đo dH/dV
+    a1_probe_xy = [display_size[0] // 2, display_size[1] // 2]
+
+    def _on_mouse_a1(event, x, y, _flags, _param):
+        if event == cv.EVENT_LBUTTONDOWN:
+            a1_probe_xy[0] = x
+            a1_probe_xy[1] = y
+
+    cv.setMouseCallback("SmartBinocular", _on_mouse_a1)
+
+    NIR_BRIGHT_RAW_ON = float(cfg.get("nir_schmitt_raw_on", 30.0))
+    NIR_DIM_ENHANCE_ON = float(cfg.get("nir_schmitt_dim_on", 18.0))
+    NIR_B_EMA = 0.18
+    SWITCH_FRAMES = 28
+
+    thesis_metrics = ThesisRunMetrics(
+        session_id=session_id,
+        homography_path=os.path.abspath(homography_path),
+        display_size=(display_size[0], display_size[1]),
+        fusion_alpha=alpha,
+        nir_schmitt_raw_on=NIR_BRIGHT_RAW_ON,
+        nir_schmitt_dim_on=NIR_DIM_ENHANCE_ON,
+        nir_b_ema_coef=NIR_B_EMA,
+        experiment_context=exp_context,
+        optimization_config=opt_runtime_config,
+    )
+    _opt_log(
+        bool(cfg.get("debug", False)),
+        (
+            f"startup profile={opt_cfg_base['name']} haze={bool(cfg.get('opt_haze_preset', False))} "
+            f"display_l_max={opt_cfg_base['display_l_max']} temporal_prev={opt_cfg_base['temporal_prev_weight']:.2f} "
+            f"nir_fix={bool(cfg.get('fix_nir_motion_gating', True))} "
+            f"thermal_fix={bool(cfg.get('fix_thermal_detail_preserve', True))} "
+            f"th_cap_blur_k={int(cfg.get('thermal_capture_blur_ksize', 1))}"
+        ),
+    )
+
+    mode = "imx"
+    nir_b_ema = None
+    nir_hyst_initialized = False
+    nir_use_raw_auto = True
+    show_raw: Dict[str, bool] = {"imx": False, "thermal": False}
+    mode_switch_pending = None
+    switch_frames_left = 0
+    auto_start = None
+    AUTO_DELAY = 5
+    thermal_denoised = thermal_enhanced = heat_map = fg_mask = nir_enhanced = None
+    _prev_soft_motion = False
+    _prev_th_detail_mode = False
+    phase1_frame_idx = 0
+    # Task 1.11: ENV classification rate-limiter
+    _env_frame_idx: int = 0
+    _last_desired_env: str = env_fallback if env_fallback in ENV_PRESETS else "default"
+    ENV_CLASSIFICATION_INTERVAL: int = int(max(1, cfg.get("env_classification_interval", 10)))
+    phase1_blobs: List[Dict[str, Any]] = []
+    sector_alert_text = ""
+    sector_alert_hold = 0
+    _perf_glare_old_ms_ema = 0.0
+    _perf_glare_new_ms_ema = 0.0
+    _perf_glare_samples = 0
+    _perf_frame_idx = 0
+    _perf_report_interval = int(max(60, int(cfg.get("perf_report_interval", 180))))
+    env_stable_for_hud = env_controller.stable_name
+    env_display_grade: Dict[str, float] = {}
+    nir_brightness_subsample = int(max(1, int(cfg.get("nir_brightness_subsample", 4))))
+    _last_thermal_mono_processed: Optional[float] = None
+    _ml_log_counter: int = 0
+    _prev_ml_env_int: int = ENV_INT_UNKNOWN
+
+    print("=" * 60)
+    print("  1 = IMX (NIR)   2 = Thermal (3DNR)   3 = Fusion (NIR+Thermal)")
+    print("  NIR: raw khi sáng (Schmitt), grayscale+enhance khi tối")
+    print("  R = raw/processed   S = Save   A = Auto   +/- = trọng số pha trộn (Fusion)   Q = Thoát")
+    print("  E = toggle E1/MAD detector lúc chạy")
+    print("  (C4 + A6b blend + D2 tự động; HUD [JERK]/[GLARE] khi có)")
+    # Lean pipeline status
+    _lean_active = _lean_lk or _lean_e1 or _lean_mad
+    if _lean_active:
+        _lean_off = ", ".join(
+            x for x, f in [("LK", _lean_lk), ("E1", _lean_e1), ("MAD", _lean_mad)] if f
+        )
+        print(f"  [LEAN] disabled: {_lean_off}")
+    print(f"  Metrics → JSON cạnh ảnh; báo cáo phiên: {metrics_dir}/session_*.json (khi Q)")
+    print(
+        f"  Tier S+: A1 bearing @tâm (FOV≈{fov_h:.1f}°×{fov_v:.1f}°) | temporal loá(profile={opt_cfg_base['name']})"
+        f" | trần L≤{display_l_max} | S6 quality gate"
+    )
+    print(f"  Manifest: {metrics_dir}/manifest_{session_id}.json")
+    _em0 = str(cfg.get("env_mode", "off")).strip().lower()
+    print(f"  [ENV] mode={_em0} fallback={env_fallback} (hysteresis={int(cfg.get('env_hysteresis_frames', 18))} frames)")
+    _pth = bool(cfg.get("pause_thermal_capture_when_imx_only", True))
+    _pnir = bool(cfg.get("pause_nir_capture_when_thermal_only", False))
+    print(
+        f"  [CAP] idle thermal khi chỉ IMX={_pth} | idle NIR khi chỉ thermal={_pnir} "
+        f"(auto_rule luôn cần NIR)"
+    )
+    print("=" * 60)
+
+    _th0, _nir0 = _capture_hardware_idle_flags(mode, None, cfg)
+    thermal_cap.set_idle(_th0)
+    nir_cap.set_idle(_nir0)
+
+    while True:
+        key = cv.waitKey(1) & 0xFF
+        if key == ord("q"):
+            break
+        if key == ord("1") and mode != "imx":
+            mode_switch_pending = "imx"
+            switch_frames_left = SWITCH_FRAMES
+        elif key == ord("2") and mode != "thermal":
+            mode_switch_pending = "thermal"
+            switch_frames_left = SWITCH_FRAMES
+        elif key == ord("3") and mode != "fusion":
+            mode_switch_pending = "fusion"
+            switch_frames_left = SWITCH_FRAMES
+        elif key in (ord("r"), ord("R")) and mode in show_raw:
+            show_raw[mode] = not show_raw[mode]
+            print(f"{mode}: {'raw' if show_raw[mode] else 'xử lý'}")
+        elif key == ord("a"):
+            auto_start = time.time()
+        elif key == ord("+") or key == ord("="):
+            alpha = min(alpha + 0.05, 1.0)
+            print(f"Fusion blend α={alpha:.2f} (pha trộn lớp nhiệt lên NIR)")
+        elif key == ord("-"):
+            alpha = max(alpha - 0.05, 0.05)
+            print(f"Fusion blend α={alpha:.2f} (pha trộn lớp nhiệt lên NIR)")
+        elif key == ord("e") or key == ord("E"):
+            # Runtime toggle E1+MAD. Không có tác dụng nếu _lean_e1=True (CLI --no-e1).
+            if _lean_e1:
+                print("E1 đã tắt cứng bởi --no-e1 (CLI). Không thể toggle.")
+            else:
+                _e1_runtime_enabled = not _e1_runtime_enabled
+                _state_str = "BẬT" if _e1_runtime_enabled else "TẮT"
+                print(f"E1/MAD detector: {_state_str} (phím E để toggle)")
+
+        _th_idle, _nir_idle = _capture_hardware_idle_flags(mode, mode_switch_pending, cfg)
+        thermal_cap.set_idle(_th_idle)
+        nir_cap.set_idle(_nir_idle)
+
+        if mode_switch_pending is not None:
+            nir_raw = nir_cap.get_latest()
+            thermal_raw = thermal_cap.get_latest()
+            if (
+                (mode_switch_pending == "imx" and nir_raw is None)
+                or (mode_switch_pending == "thermal" and thermal_raw is None)
+                or (mode_switch_pending == "fusion" and (nir_raw is None or thermal_raw is None))
+            ):
+                time.sleep(0.02)
+                continue
+            t = mode_switch_pending
+            if t == "imx" and nir_raw is not None:
+                nir_enhanced = nir_enhancer.process(nir_raw)
+            elif t == "thermal" and thermal_raw is not None:
+                thermal_denoised, thermal_enhanced, heat_map, fg_mask = thermal_proc.process(thermal_raw)
+                _tm_sw = thermal_cap.get_last_mono()
+                if _tm_sw is not None:
+                    _last_thermal_mono_processed = _tm_sw
+            elif t == "fusion" and nir_raw is not None and thermal_raw is not None:
+                thermal_denoised, thermal_enhanced, heat_map, fg_mask = thermal_proc.process(thermal_raw)
+                _tm_sw = thermal_cap.get_last_mono()
+                if _tm_sw is not None:
+                    _last_thermal_mono_processed = _tm_sw
+            switch_frames_left -= 1
+            msg = {"imx": "Preparing NIR...", "thermal": "Preparing Thermal...", "fusion": "Preparing Fusion..."}.get(t, "")
+            out = np.zeros((display_size[1], display_size[0], 3), dtype=np.uint8)
+            out[:] = (40, 40, 40)
+            cv.putText(out, msg, (display_size[0] // 2 - 100, display_size[1] // 2 - 10),
+                       cv.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 1)
+            cv.putText(out, f"{switch_frames_left} frames", (display_size[0] // 2 - 40, display_size[1] // 2 + 20),
+                       cv.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
+            cv.imshow("SmartBinocular", out)
+            if switch_frames_left <= 0:
+                entering = mode_switch_pending
+                if entering in ("imx", "fusion") and mode not in ("imx", "fusion"):
+                    nir_b_ema = None
+                    nir_hyst_initialized = False
+                mode = entering
+                mode_switch_pending = None
+                shake.reset()
+                jerk_gate.reset()
+            fps_counter.tick()
+            continue
+
+        nir_raw = nir_cap.get_latest()
+        thermal_raw = thermal_cap.get_latest()
+        glare_nir = glare_th = False
+        if mode == "imx" and nir_raw is None:
+            time.sleep(0.02)
+            continue
+        if mode == "thermal" and thermal_raw is None:
+            time.sleep(0.02)
+            continue
+        if mode == "fusion" and (nir_raw is None or thermal_raw is None):
+            time.sleep(0.02)
+            continue
+
+        _frame_cache: Optional[FrameCache] = None
+        if nir_raw is not None:
+            _frame_cache = build_frame_cache(
+                nir_raw,
+                thermal_raw if thermal_raw is not None else np.zeros((62, 80), dtype=np.uint8),
+                time.monotonic(),
+            )
+
+        nir_brightness = None
+        nir_need_compress = False
+
+        if mode == "imx":
+            thermal_denoised = thermal_enhanced = heat_map = fg_mask = None
+        elif mode == "thermal":
+            nir_enhanced = None
+
+        if mode in ("imx", "fusion"):
+            nir_brightness = _nir_mean_brightness_bgr(nir_raw, nir_brightness_subsample)
+            if nir_b_ema is None:
+                nir_b_ema = nir_brightness
+            else:
+                nir_b_ema = (1.0 - NIR_B_EMA) * nir_b_ema + NIR_B_EMA * nir_brightness
+            b = nir_b_ema
+            if not nir_hyst_initialized:
+                nir_use_raw_auto = b >= 0.5 * (NIR_BRIGHT_RAW_ON + NIR_DIM_ENHANCE_ON)
+                nir_hyst_initialized = True
+            elif nir_use_raw_auto:
+                if b <= NIR_DIM_ENHANCE_ON:
+                    nir_use_raw_auto = False
+            else:
+                if b >= NIR_BRIGHT_RAW_ON:
+                    nir_use_raw_auto = True
+            # Task 1.5/1.10: pass thermal guide only when explicitly enabled (costs 3-5 ms/frame).
+            # nir_guided_filter_enable defaults to False — set True in config to activate.
+            _guided_enabled = bool(cfg.get("nir_guided_filter_enable", False))
+            _th_guide = (
+                thermal_raw
+                if (_guided_enabled and mode == "fusion" and thermal_raw is not None)
+                else None
+            )
+            nir_enhanced = None if nir_use_raw_auto else nir_enhancer.process(
+                nir_raw,
+                thermal_guide=_th_guide,
+                precomputed_small=_frame_cache.nir_320 if _frame_cache is not None else None,
+            )
+        elif mode == "thermal" and nir_raw is not None:
+            # [ENV] EMA độ sáng NIR cho auto_rule khi chỉ xem thermal
+            _nbm = _nir_mean_brightness_bgr(nir_raw, nir_brightness_subsample)
+            if nir_b_ema is None:
+                nir_b_ema = _nbm
+            else:
+                nir_b_ema = (1.0 - NIR_B_EMA) * nir_b_ema + NIR_B_EMA * _nbm
+
+        # ThermalProcessor: mỗi mẫu nhiệt mới mới chạy 3DNR+BG một lần
+        _thermal_mono = thermal_cap.get_last_mono()
+        _thermal_reuse_outputs = False
+        if mode in ("thermal", "fusion") and thermal_raw is not None:
+            if (
+                bool(cfg.get("skip_thermal_reprocess_when_same_timestamp", True))
+                and _thermal_mono is not None
+                and _last_thermal_mono_processed is not None
+                and _thermal_mono == _last_thermal_mono_processed
+                and thermal_denoised is not None
+            ):
+                _thermal_reuse_outputs = True
+            else:
+                thermal_denoised, thermal_enhanced, heat_map, fg_mask = thermal_proc.process(thermal_raw)
+                if _thermal_mono is not None:
+                    _last_thermal_mono_processed = _thermal_mono
+
+        # Task 1.10: pass precomputed gray to JerkGate (skips internal resize+cvtColor)
+        jerk_gate.update(
+            nir_raw,
+            precomputed_gray=_frame_cache.nir_gray if _frame_cache is not None else None,
+        )
+        # Task 1.7: sparse LK flow update (non-blocking, for ML feature vector)
+        # Lean: skip khi _lean_lk=True (~2ms/frame saved; không ảnh hưởng display)
+        if nir_raw is not None and _frame_cache is not None and not _lean_lk:
+            _nir_160_gray = cv.cvtColor(_frame_cache.nir_160, cv.COLOR_BGR2GRAY)
+            lk_flow.update(None, nir_gray_small=_nir_160_gray)
+        soft_motion_active = bool(
+            bool(cfg.get("fix_nir_motion_gating", True)) and jerk_gate.near_active and not jerk_gate.active
+        )
+        if soft_motion_active != _prev_soft_motion:
+            _opt_log(
+                bool(cfg.get("debug", False)),
+                (
+                    f"NIR soft-motion gate={'ON' if soft_motion_active else 'OFF'} "
+                    f"(score={jerk_gate.last_score:.2f}, thr={jerk_gate.diff_threshold:.2f})"
+                ),
+            )
+            _prev_soft_motion = soft_motion_active
+        if bool(getattr(thermal_proc, "last_detail_mode_active", False)) != _prev_th_detail_mode:
+            _opt_log(
+                bool(cfg.get("debug", False)),
+                (
+                    f"Thermal detail-detect mode={'ON' if thermal_proc.last_detail_mode_active else 'OFF'} "
+                    f"(grad_mean={thermal_proc.last_detail_grad_mean:.2f})"
+                ),
+            )
+            _prev_th_detail_mode = bool(getattr(thermal_proc, "last_detail_mode_active", False))
+
+        # ── Bug fix #4+5: Cache NIR gray ONCE per frame before ENV block ──────
+        # Avoids triple BGR→GRAY in _nir_mean_brightness_bgr, _nir_gray_std_quick, nir_glare_eval.
+        # Also caches nir_glare_eval result to avoid calling it twice (ENV block + display path).
+        _nir_gray_cache: Optional[np.ndarray] = None
+        _nir_brightness_cache: Optional[float] = None
+        # _nir_glare_result_cache: (need_compress, hud) or None if not yet computed this frame
+        _nir_glare_result_cache: Optional[tuple] = None
+
+        if mode in ("imx", "fusion") and nir_raw is not None:
+            if _frame_cache is not None:
+                # Task 1.10: reuse precomputed gray from FrameCache (no extra resize)
+                _nir_gray_cache = _frame_cache.nir_gray
+                _nir_brightness_cache = float(np.mean(_frame_cache.nir_gray))
+            else:
+                _nir_gray_cache, _nir_brightness_cache = nir_compute_gray_cached(
+                    nir_raw, subsample=nir_brightness_subsample
+                )
+
+        # [ENV] Preset apply logic
+        opt_cfg_runtime = dict(opt_cfg_base)
+        env_display_grade = {}
+        _em = str(cfg.get("env_mode", "off")).strip().lower()
+        if _em == "off":
+            env_stable_for_hud = "default"
+        else:
+            env_fb = str(cfg.get("env_fallback_preset", "default"))
+            if env_fb not in ENV_PRESETS:
+                env_fb = "default"
+            desired = env_fb
+            if _em == "manual":
+                mp = str(cfg.get("env_manual_preset", "default"))
+                desired = mp if mp in ENV_PRESETS else env_fb
+            elif _em == "auto_rule":
+                # Task 1.11: rate-limit ENV feature extraction to every N frames
+                _env_frame_idx += 1
+                _run_env_classification = (_env_frame_idx % ENV_CLASSIFICATION_INTERVAL == 0)
+                if nir_raw is not None and _run_env_classification:
+                    _is_night = bool(nir_enhancer.is_night_mode) if mode in ("imx", "fusion") else (
+                        nir_b_ema is not None and nir_b_ema < 22.0
+                    )
+                    # Bug fix #4: reuse cached gray for std computation
+                    if _nir_gray_cache is not None:
+                        _std = float(np.std(_nir_gray_cache.astype(np.float32)))
+                        # Bug fix #5: compute nir_glare_eval once using cached gray, cache result
+                        _need_g, _gl_early, _p_hi, _p99, _mx = _nir_glare_metrics_from_gray(
+                            _nir_gray_cache,
+                            high_pct=float(opt_cfg_base["nir_high_pct"]),
+                            saturate_at=float(opt_cfg_base["nir_saturate_at"]),
+                            use_fast=True,
+                        )
+                        _nir_glare_result_cache = (_need_g, _gl_early)
+                    else:
+                        _std = _nir_gray_std_quick(nir_raw)
+                        _need_g, _gl_early = nir_glare_eval(
+                            nir_raw,
+                            high_pct=float(opt_cfg_base["nir_high_pct"]),
+                            saturate_at=float(opt_cfg_base["nir_saturate_at"]),
+                            use_fast=True,
+                        )
+                        _nir_glare_result_cache = (_need_g, _gl_early)
+                    tags = infer_env_tags_auto_rule(
+                        nir_b_ema=nir_b_ema,
+                        is_night_mode=_is_night,
+                        nir_gray_std=_std,
+                        glare_nir=_gl_early,
+                        haze_config_on=bool(cfg.get("opt_haze_preset", False)),
+                        std_low=float(cfg.get("env_auto_nir_gray_std_low", 20.0)),
+                        std_high=float(cfg.get("env_auto_nir_gray_std_high", 52.0)),
+                    )
+                    _last_desired_env = select_env_preset_from_tags(tags)
+                    desired = _last_desired_env
+                else:
+                    # Skip expensive feature extraction — reuse last decision
+                    desired = _last_desired_env
+            stable = env_controller.update(desired if desired in ENV_PRESETS else env_fb)
+            opt_cfg_runtime = merge_opt_cfg_with_preset(opt_cfg_base, stable)
+            env_stable_for_hud = stable
+            _pobj = ENV_PRESETS.get(stable) or ENV_PRESETS["default"]
+            env_display_grade = dict(_pobj.get("display_grade") or {})
+            if stable != prev_env_stable:
+                print(f"[ENV] stable_preset = {stable}")
+                print(_format_env_apply_log(stable, _pobj))
+                thermal_proc.apply_env_runtime(
+                    opt_cfg_runtime,
+                    _pobj.get("thermal_extra"),
+                    _pobj.get("thermal_3dnr_alpha"),
+                )
+                restore_e1_from_snapshot(e1_detector, e1_defaults_snapshot)
+                apply_e1_overrides(e1_detector, _pobj.get("e1_overrides") or {})
+                temporal_glare.prev_weight = float(opt_cfg_runtime["temporal_prev_weight"])
+                prev_env_stable = stable
+
+        # ── ML feature logging (Phase 3C.0) — after ENV + FrameCache; logger never blocks ──
+        if (
+            _ml_log_enabled
+            and ml_logger is not None
+            and ml_feature_extractor is not None
+            and _frame_cache is not None
+            and nir_raw is not None
+        ):
+            _ml_log_counter += 1
+            _ml_iv = int(max(1, int(cfg.get("ML_LOG_INTERVAL", 5))))
+            if _ml_log_counter % _ml_iv == 0:
+                _skew_ml: Optional[float] = None
+                _tm_mono = thermal_cap.get_last_mono()
+                _nm_mono = nir_cap.get_last_mono()
+                if _tm_mono is not None and _nm_mono is not None:
+                    _skew_ml = abs(_tm_mono - _nm_mono) * 1000.0
+                _th_ch = (
+                    "lwir"
+                    if (
+                        thermal_raw is not None
+                        and thermal_raw.size > 0
+                        and float(thermal_raw.max()) > 0.0
+                    )
+                    else "none"
+                )
+                _rec = ml_feature_extractor.extract(
+                    _frame_cache,
+                    nir_channel="nir",
+                    thermal_channel=_th_ch,
+                    ts=time.time(),
+                    prev_env_class=_prev_ml_env_int,
+                    source="rpi",
+                    frame_idx=_ml_log_counter,
+                    has_motion=False,
+                    has_temporal=True,
+                )
+                if not _lean_lk:
+                    _rec = dataclasses.replace(
+                        _rec,
+                        motion_magnitude=float(lk_flow.motion_magnitude),
+                        motion_jerk=float(lk_flow.motion_jerk),
+                        motion_available=True,
+                    )
+                _rec = dataclasses.replace(
+                    _rec,
+                    skew_ms=_skew_ml,
+                    fusion_alpha=float(alpha),
+                )
+                ml_logger.log(_rec.to_dict())
+
+        # E1 effective state: config flag AND CLI lean AND runtime toggle
+        # _lean_e1=True → tắt cứng (CLI). _e1_runtime_enabled → toggle bằng phím 'e'.
+        _e1_active: bool = phase1_e1_enabled and not _lean_e1 and _e1_runtime_enabled
+        if mode in ("thermal", "fusion") and thermal_raw is not None and _e1_active:
+            if not _thermal_reuse_outputs:
+                phase1_frame_idx += 1
+                run_slow_path = (phase1_frame_idx % phase1_detect_interval) == 0
+                if run_slow_path:
+                    _, phase1_blobs = e1_detector.process(
+                        thermal_raw,
+                        thermal_denoised,
+                        heat_map,
+                        fg_mask,
+                        jerk_active=jerk_gate.active,
+                    )
+                    # Task 1.8: MAD detector override — more robust, temporal integrator
+                    # Lean: skip MAD khi _lean_mad=True (có thể disable độc lập với E1)
+                    if not _lean_mad:
+                        _mad_score, _mad_active, _mad_blobs = mad_detector.process(
+                            thermal_denoised if thermal_denoised is not None else thermal_raw,
+                            fg_mask,
+                            heat_map,
+                            jerk_active=jerk_gate.active,
+                        )
+                        if _mad_active and _mad_blobs:
+                            phase1_blobs = _mad_blobs
+            if phase1_alert_enabled:
+                if phase1_blobs:
+                    b_best = phase1_blobs[0]
+                    th_h, th_w = thermal_raw.shape[:2]
+                    if mode == "fusion":
+                        tx, ty = _map_thermal_raw_to_display_xy_fusion(
+                            float(b_best["cx"]),
+                            float(b_best["cy"]),
+                            th_w,
+                            th_h,
+                        )
+                    else:
+                        tx, ty = _map_thermal_raw_to_display_xy(
+                            float(b_best["cx"]),
+                            float(b_best["cy"]),
+                            th_w,
+                            th_h,
+                        )
+                    bh_t, _bv_t = bearing_hv_deg_from_uv(
+                        float(tx),
+                        float(ty),
+                        float(display_size[0]),
+                        float(display_size[1]),
+                        float(fov_h),
+                        float(fov_v),
+                    )
+                    sector_alert_text = sector_from_bearing_deg(
+                        bh_t,
+                        center_half_width_deg=float(cfg.get("feature_sector_center_deg", 6.0)),
+                    )
+                    sector_alert_hold = int(max(0, int(cfg.get("feature_sector_hold_frames", 8))))
+                elif sector_alert_hold > 0:
+                    sector_alert_hold -= 1
+                else:
+                    sector_alert_text = ""
+        else:
+            if mode == "imx":
+                phase1_blobs = []
+                sector_alert_text = ""
+                sector_alert_hold = 0
+
+        fps = fps_counter.tick()
+
+        if mode == "imx":
+            use_raw = show_raw.get("imx") or nir_use_raw_auto
+            if use_raw:
+                src = nir_raw
+            else:
+                src = nir_enhanced if nir_enhanced is not None else nir_raw
+            nir_ok_glare = nir_glare_allowed(
+                nir_brightness, NIR_BRIGHT_RAW_ON, nir_enhancer.is_night_mode, display_raw=use_raw
+            )
+            src_in = src
+            glare_nir = False
+            if thermal_proc.anti_glare_enabled and nir_ok_glare:
+                # Bug fix #5: reuse cached glare result if available
+                if _nir_glare_result_cache is not None:
+                    nir_need_compress, glare_nir = _nir_glare_result_cache
+                else:
+                    t_ng0 = time.perf_counter()
+                    nir_need_compress, glare_nir = nir_glare_eval(
+                        src_in,
+                        high_pct=float(opt_cfg_runtime["nir_high_pct"]),
+                        saturate_at=float(opt_cfg_runtime["nir_saturate_at"]),
+                        use_fast=bool(cfg.get("perf_glare_lite", True)),
+                    )
+                    t_ng1 = time.perf_counter()
+                    _perf_glare_new_ms_ema = (t_ng1 - t_ng0) * 1000.0 if _perf_glare_new_ms_ema <= 0 else (
+                        0.88 * _perf_glare_new_ms_ema + 0.12 * (t_ng1 - t_ng0) * 1000.0
+                    )
+                    if bool(cfg.get("perf_glare_lite", True)) and _perf_glare_samples < int(cfg.get("perf_benchmark_samples", 24)):
+                        from smartbinocular.nir_pipeline import _nir_gray_for_stats
+                        g_bench = _nir_gray_for_stats(src_in)
+                        t_og0 = time.perf_counter()
+                        _ = _nir_glare_metrics_from_gray(
+                            g_bench,
+                            high_pct=float(opt_cfg_runtime["nir_high_pct"]),
+                            saturate_at=float(opt_cfg_runtime["nir_saturate_at"]),
+                            use_fast=False,
+                        )
+                        t_og1 = time.perf_counter()
+                        _old = (t_og1 - t_og0) * 1000.0
+                        _perf_glare_old_ms_ema = _old if _perf_glare_old_ms_ema <= 0 else (0.88 * _perf_glare_old_ms_ema + 0.12 * _old)
+                        _perf_glare_samples += 1
+                if nir_need_compress:
+                    src = nir_anti_glare_bgr(
+                        src_in,
+                        high_pct=float(opt_cfg_runtime["nir_high_pct"]),
+                        saturate_at=float(opt_cfg_runtime["nir_saturate_at"]),
+                        gamma=float(opt_cfg_runtime["nir_gamma"]),
+                    )
+            else:
+                nir_need_compress = False
+            out = cv.resize(src, display_size)
+
+        elif mode == "thermal":
+            if show_raw.get("thermal"):
+                thermal_vis = thermal_raw
+            else:
+                if thermal_denoised is not None:
+                    thermal_vis = thermal_denoised
+                    if thermal_raw is not None:
+                        mix_raw = float(np.clip(float(cfg.get("thermal_display_raw_mix", 0.28)), 0.0, 1.0))
+                        if mix_raw > 1e-6:
+                            mixed = cv.addWeighted(
+                                thermal_raw.astype(np.float32),
+                                mix_raw,
+                                thermal_denoised.astype(np.float32),
+                                1.0 - mix_raw,
+                                0,
+                            )
+                            thermal_vis = np.clip(mixed, 0, 255).astype(np.uint8)
+                else:
+                    thermal_vis = thermal_enhanced if thermal_enhanced is not None else thermal_raw
+                lo_t = float(cfg.get("thermal_display_agc_low_pct", 1.5))
+                hi_t = float(cfg.get("thermal_display_agc_high_pct", 99.2))
+                if hi_t > lo_t:
+                    thermal_vis = thermal_agc(thermal_vis, low_pct=lo_t, high_pct=hi_t)
+                # Display edge enhancement: áp dụng sau AGC, trước colormap
+                # Mục đích: vật thể nóng nổi bật hơn background trong grayscale thermal
+                # 0.0 = tắt (behavior cũ). Mặc định 0.35 từ config.
+                _disp_ee = float(cfg.get("thermal_display_edge_strength", 0.0))
+                if _disp_ee > 1e-6:
+                    thermal_vis = thermal_edge_enhance(thermal_vis, strength=_disp_ee)
+            cm = cv.applyColorMap(thermal_vis, THERMAL_COLORMAP)
+            cm = cv.resize(cm, thermal_size)
+            cm = cv.rotate(cm, cv.ROTATE_180)
+            out = cv.resize(cm, display_size, interpolation=cv.INTER_LINEAR)
+            if not thermal_proc.is_ready:
+                cv.putText(out, f"Warming up... {thermal_proc.warmup_pct}%",
+                           (10, 48), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            if thermal_proc.anti_glare_enabled and thermal_denoised is not None:
+                glare_th = thermal_glare_hud_should_apply(
+                    thermal_denoised,
+                    saturate_at=min(254.0, float(opt_cfg_runtime["thermal_saturate_at"]) + 12.0),
+                )
+
+        else:  # fusion
+            use_raw = show_raw.get("imx") or nir_use_raw_auto
+            nir_src = nir_raw if use_raw else (nir_enhanced if nir_enhanced is not None else nir_raw)
+            nir_ok_glare = nir_glare_allowed(
+                nir_brightness, NIR_BRIGHT_RAW_ON, nir_enhancer.is_night_mode, display_raw=use_raw
+            )
+            nir_in = nir_src
+            glare_nir = False
+            if thermal_proc.anti_glare_enabled and nir_ok_glare:
+                # Bug fix #5: reuse cached glare result if available
+                if _nir_glare_result_cache is not None:
+                    nir_need_compress, glare_nir = _nir_glare_result_cache
+                else:
+                    t_ng0 = time.perf_counter()
+                    nir_need_compress, glare_nir = nir_glare_eval(
+                        nir_in,
+                        high_pct=float(opt_cfg_runtime["nir_high_pct"]),
+                        saturate_at=float(opt_cfg_runtime["nir_saturate_at"]),
+                        use_fast=bool(cfg.get("perf_glare_lite", True)),
+                    )
+                    t_ng1 = time.perf_counter()
+                    _perf_glare_new_ms_ema = (t_ng1 - t_ng0) * 1000.0 if _perf_glare_new_ms_ema <= 0 else (
+                        0.88 * _perf_glare_new_ms_ema + 0.12 * (t_ng1 - t_ng0) * 1000.0
+                    )
+                    if bool(cfg.get("perf_glare_lite", True)) and _perf_glare_samples < int(cfg.get("perf_benchmark_samples", 24)):
+                        from smartbinocular.nir_pipeline import _nir_gray_for_stats
+                        g_bench = _nir_gray_for_stats(nir_in)
+                        t_og0 = time.perf_counter()
+                        _ = _nir_glare_metrics_from_gray(
+                            g_bench,
+                            high_pct=float(opt_cfg_runtime["nir_high_pct"]),
+                            saturate_at=float(opt_cfg_runtime["nir_saturate_at"]),
+                            use_fast=False,
+                        )
+                        t_og1 = time.perf_counter()
+                        _old = (t_og1 - t_og0) * 1000.0
+                        _perf_glare_old_ms_ema = _old if _perf_glare_old_ms_ema <= 0 else (0.88 * _perf_glare_old_ms_ema + 0.12 * _old)
+                        _perf_glare_samples += 1
+                if nir_need_compress:
+                    nir_src = nir_anti_glare_bgr(
+                        nir_in,
+                        high_pct=float(opt_cfg_runtime["nir_high_pct"]),
+                        saturate_at=float(opt_cfg_runtime["nir_saturate_at"]),
+                        gamma=float(opt_cfg_runtime["nir_gamma"]),
+                    )
+            else:
+                nir_need_compress = False
+            if thermal_proc.anti_glare_enabled and thermal_denoised is not None:
+                glare_th = thermal_glare_hud_should_apply(
+                    thermal_denoised,
+                    saturate_at=min(254.0, float(opt_cfg_runtime["thermal_saturate_at"]) + 12.0),
+                )
+            nir_resized = cv.resize(nir_src, (nir_w, nir_h))
+            alpha_runtime = min(1.0, alpha + float(opt_cfg_runtime["fusion_alpha_boost"]))
+            if heat_map is not None and fg_mask is not None and np.any(fg_mask > 0):
+                hm_r = cv.resize(heat_map, thermal_size, interpolation=_fusion_hm_inter)
+                hm_r = cv.rotate(hm_r, cv.ROTATE_180)
+                lo_hm = float(cfg.get("thermal_heatmap_agc_low_pct", 1.0))
+                hi_hm = float(cfg.get("thermal_heatmap_agc_high_pct", 99.5))
+                hm_vis = thermal_agc(hm_r, low_pct=lo_hm, high_pct=hi_hm) if hi_hm > lo_hm else hm_r
+                # Display edge enhancement cho heatmap overlay (dùng cùng config key)
+                _hm_ee = float(cfg.get("thermal_display_edge_strength", 0.0))
+                if _hm_ee > 1e-6:
+                    hm_vis = thermal_edge_enhance(hm_vis, strength=_hm_ee)
+                hm_color = cv.applyColorMap(hm_vis, THERMAL_COLORMAP)
+                hm_warped = cv.warpPerspective(hm_color, H, (nir_w, nir_h))
+                fg_r = cv.resize(fg_mask, thermal_size)
+                fg_r = cv.rotate(fg_r, cv.ROTATE_180)
+                fg_w = cv.warpPerspective(fg_r, H, (nir_w, nir_h), flags=cv.INTER_NEAREST)
+                mask_f = fg_w.astype(np.float32) / 255.0
+                # Task 1.6: upgrade soft mask from (7,7) to (15,15) for smoother boundary
+                mask_f = cv.GaussianBlur(mask_f, (15, 15), 4.0)
+                # Bug fix #6: broadcast instead of np.stack
+                m3 = mask_f[:, :, np.newaxis] * alpha_runtime
+                blended = nir_resized.astype(np.float32) * (1 - m3) + hm_warped.astype(np.float32) * m3
+                out = cv.resize(np.clip(blended, 0, 255).astype(np.uint8), display_size)
+            else:
+                out = cv.resize(nir_resized, display_size)
+            if not thermal_proc.is_ready:
+                cv.putText(out, f"BG warming... {thermal_proc.warmup_pct}%",
+                           (10, 48), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+
+        # ── Bug fix #1: Double IIR blend fix ─────────────────────────────────
+        # temporal_glare.process() applies IIR when nir_need_compress and not jerk.
+        # shake.process(mode="blend") ALSO applies IIR.
+        # Fix: when temporal blend was applied, pass soft_motion_active=True to shake
+        # so shake skips its own blend (both guards lead to pass-through).
+        if mode in ("imx", "fusion"):
+            _apply_temporal = bool(nir_need_compress and not jerk_gate.active)
+            _reset_temporal = bool(jerk_gate.active)
+            if bool(cfg.get("fix_nir_motion_gating", True)) and soft_motion_active:
+                _apply_temporal = False
+                _reset_temporal = True
+            out = temporal_glare.process(out, _apply_temporal, reset=_reset_temporal)
+            # KEY FIX: when temporal blend was applied, suppress shake blend to avoid double IIR
+            _temporal_blend_applied = _apply_temporal and not _reset_temporal
+        else:
+            _temporal_blend_applied = False
+
+        out = shake.process(
+            out,
+            jerk_active=jerk_gate.active,
+            soft_motion_active=(soft_motion_active or _temporal_blend_applied),
+        )
+
+        # ── Bug fix #3: Merge LAB passes (1 BGR↔LAB round trip instead of 2) ─
+        # BEFORE: display_color_grade_bgr(out) then display_luminance_cap_bgr(out, l_max=_l_cap)
+        # AFTER: display_grade_and_cap_bgr(out, l_max=_l_cap, **grade_params) in one pass
+        _l_cap = int(opt_cfg_runtime["display_l_max"])
+        if glare_nir or glare_th:
+            _l_cap = min(_l_cap, int(opt_cfg_runtime["display_l_max_when_glare"]))
+        grade_params = dict(env_display_grade) if env_display_grade else {}
+        grade_params["l_max"] = _l_cap
+        out = display_grade_and_cap_bgr(out, **grade_params)
+
+        _perf_frame_idx += 1
+        if _perf_frame_idx % _perf_report_interval == 0:
+            glare_saved_ms = 0.0
+            if _perf_glare_samples > 0:
+                glare_saved_ms = max(0.0, _perf_glare_old_ms_ema - _perf_glare_new_ms_ema)
+            jerk_saved_ms = float(jerk_gate.get_saved_ms_estimate())
+            saved_ms_total = glare_saved_ms + jerk_saved_ms
+            fps_after = max(0.1, float(fps))
+            fps_before_est = 1.0 / ((1.0 / fps_after) + (saved_ms_total / 1000.0))
+            print(
+                "[PERF] FPS est before="
+                f"{fps_before_est:.2f} after={fps_after:.2f} "
+                f"(saved~{saved_ms_total:.3f}ms/frame; glare~{glare_saved_ms:.3f}ms jerk~{jerk_saved_ms:.3f}ms)"
+            )
+
+        skew_ms = None
+        _tm = thermal_cap.get_last_mono()
+        _nm = nir_cap.get_last_mono()
+        if _tm is not None and _nm is not None:
+            skew_ms = abs(_tm - _nm) * 1000.0
+        if bool(cfg.get("opt_disable_s6_quality_gate", False)):
+            skew_quality, skew_ema_ms, skew_state_changed = "GOOD", None, False
+        else:
+            skew_quality, skew_ema_ms, skew_state_changed = skew_gate.update(skew_ms)
+            if skew_state_changed:
+                _opt_log(
+                    bool(cfg.get("debug", False)),
+                    f"S6 quality -> {skew_quality} (ema={skew_ema_ms:.2f}ms, instant={0.0 if skew_ms is None else skew_ms:.2f}ms)",
+                )
+        _wd, _hd = int(display_size[0]), int(display_size[1])
+        _u = float(np.clip(a1_probe_xy[0], 0, max(0, _wd - 1)))
+        _v = float(np.clip(a1_probe_xy[1], 0, max(0, _hd - 1)))
+        bear_h, bear_v = bearing_hv_deg_from_uv(_u, _v, _wd, _hd, fov_h, fov_v)
+
+        if mode in ("thermal", "fusion") and thermal_raw is not None:
+            th_h, th_w = thermal_raw.shape[:2]
+            for db in phase1_blobs:
+                if mode == "fusion":
+                    tx, ty = _map_thermal_raw_to_display_xy_fusion(
+                        float(db["cx"]),
+                        float(db["cy"]),
+                        th_w,
+                        th_h,
+                    )
+                else:
+                    tx, ty = _map_thermal_raw_to_display_xy(
+                        float(db["cx"]),
+                        float(db["cy"]),
+                        th_w,
+                        th_h,
+                    )
+                col = (0, 220, 255)
+                cv.circle(out, (tx, ty), 4, col, 1)
+                lbl = f"D {float(db.get('score', 0.0)):.2f}"
+                cv.putText(out, lbl, (tx + 6, ty - 4), cv.FONT_HERSHEY_SIMPLEX, 0.34, col, 1)
+
+        if mode in ("thermal", "fusion") and phase1_alert_enabled and sector_alert_text:
+            cv.putText(
+                out,
+                f"[ALERT {sector_alert_text}]",
+                (8, display_size[1] - 14),
+                cv.FONT_HERSHEY_SIMPLEX,
+                0.50,
+                (60, 220, 255),
+                1,
+            )
+
+        thesis_metrics.fusion_alpha = alpha
+        thesis_metrics.record_frame(
+            mode=mode,
+            fps=fps,
+            nir_brightness=nir_brightness,
+            is_night_mode=nir_enhancer.is_night_mode if mode in ("imx", "fusion") else False,
+            jerk_active=jerk_gate.active,
+            glare_nir=glare_nir,
+            glare_th=glare_th,
+            thermal_is_ready=thermal_proc.is_ready if mode in ("thermal", "fusion") else True,
+            stream_skew_ms=skew_ms,
+            skew_quality=skew_quality,
+        )
+
+        # Auto capture
+        if auto_start is not None:
+            elapsed = time.time() - auto_start
+            countdown = max(0, AUTO_DELAY - int(elapsed))
+            if countdown > 0:
+                cv.putText(out, f"Chụp sau {countdown}s...", (display_size[0] // 2 - 80, 48),
+                           cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
+            else:
+                ts = time.strftime("%Y%m%d-%H%M%S")
+                path = os.path.join(save_dir, f"auto_{mode}_{ts}.png")
+                cv.imwrite(path, out)
+                write_capture_meta(
+                    path, "timer_auto",
+                    mode=mode, show_raw=show_raw, jerk_gate=jerk_gate,
+                    glare_nir=glare_nir, glare_th=glare_th,
+                    soft_motion_active=soft_motion_active, cfg=cfg,
+                    env_stable_for_hud=env_stable_for_hud,
+                    skew_quality=skew_quality, skew_ms=skew_ms,
+                    phase1_alert_enabled=phase1_alert_enabled,
+                    sector_alert_text=sector_alert_text,
+                    phase1_e1_enabled=phase1_e1_enabled,
+                    phase1_blobs=phase1_blobs,
+                    thesis_metrics=thesis_metrics,
+                    fps=fps, alpha=alpha, nir_brightness=nir_brightness,
+                    nir_b_ema=nir_b_ema, nir_use_raw_auto=nir_use_raw_auto,
+                    nir_enhancer=nir_enhancer, bear_h=bear_h, bear_v=bear_v,
+                    frame=out,
+                )
+                print("Đã lưu:", path, "+ meta JSON")
+                auto_start = None
+
+        if key == ord("s"):
+            ts = time.strftime("%Y%m%d-%H%M%S")
+            path = os.path.join(save_dir, f"{mode}_{ts}.png")
+            cv.imwrite(path, out)
+            write_capture_meta(
+                path, "key_s",
+                mode=mode, show_raw=show_raw, jerk_gate=jerk_gate,
+                glare_nir=glare_nir, glare_th=glare_th,
+                soft_motion_active=soft_motion_active, cfg=cfg,
+                env_stable_for_hud=env_stable_for_hud,
+                skew_quality=skew_quality, skew_ms=skew_ms,
+                phase1_alert_enabled=phase1_alert_enabled,
+                sector_alert_text=sector_alert_text,
+                phase1_e1_enabled=phase1_e1_enabled,
+                phase1_blobs=phase1_blobs,
+                thesis_metrics=thesis_metrics,
+                fps=fps, alpha=alpha, nir_brightness=nir_brightness,
+                nir_b_ema=nir_b_ema, nir_use_raw_auto=nir_use_raw_auto,
+                nir_enhancer=nir_enhancer, bear_h=bear_h, bear_v=bear_v,
+            frame=out,
+            )
+            print("Đã lưu:", path, "+ meta JSON")
+
+        # HUD (800x480 5-inch)
+        labels = {"imx": "IMX (NIR)", "thermal": "Thermal (3DNR)", "fusion": "Fusion"}
+        raw_tag = " [RAW]" if show_raw.get(mode) else ""
+        cv.putText(out, f"{labels[mode]}{raw_tag}", (8, 22), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 1)
+        cv.putText(out, f"FPS:{fps:.0f} a:{alpha:.2f}", (display_size[0] - 155, 22),
+                   cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
+        if mode == "imx" and not show_raw.get("imx") and nir_enhancer.is_night_mode:
+            cv.putText(out, "[NIGHT]", (8, 44), cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
+
+        hud_y = 64 if (mode == "imx" and not show_raw.get("imx") and nir_enhancer.is_night_mode) else 44
+        tag_parts = []
+        if jerk_gate.active:
+            tag_parts.append("JERK")
+        if glare_nir or glare_th:
+            tag_parts.append("GLARE")
+        if soft_motion_active:
+            tag_parts.append("MOTION")
+        if bool(cfg.get("opt_haze_preset", False)):
+            tag_parts.append("HAZE")
+        if str(cfg.get("env_mode", "off")).strip().lower() != "off":
+            tag_parts.append(f"ENV:{env_stable_for_hud}")
+        if _lean_lk or _lean_e1 or _lean_mad:
+            tag_parts.append("LEAN")
+        if phase1_e1_enabled and not _lean_e1 and not _e1_runtime_enabled:
+            tag_parts.append("E1:OFF")
+        if tag_parts:
+            cv.putText(out, "[" + " ".join(tag_parts) + "]", (8, hud_y), cv.FONT_HERSHEY_SIMPLEX, 0.42, (180, 220, 255), 1)
+        if skew_quality != "GOOD":
+            cv.putText(out, f"[SYNC {skew_quality}]", (8, hud_y + 20), cv.FONT_HERSHEY_SIMPLEX, 0.42, (120, 210, 255), 1)
+
+        _hh, _ww = out.shape[:2]
+        _cx, _cy = _ww // 2, _hh // 2
+        cv.line(out, (_cx - 18, _cy), (_cx + 18, _cy), (0, 220, 255), 1)
+        cv.line(out, (_cx, _cy - 18), (_cx, _cy + 18), (0, 220, 255), 1)
+        _pu, _pv = int(np.clip(a1_probe_xy[0], 0, _ww - 1)), int(np.clip(a1_probe_xy[1], 0, _hh - 1))
+        cv.circle(out, (_pu, _pv), 5, (0, 255, 255), 1)
+        _bh = f"{bear_h:+.2f}"
+        _bv = f"{bear_v:+.2f}"
+        if skew_ms is not None:
+            _sk_disp = f"{skew_ms:.2f} ms/{skew_quality}"
+        else:
+            _sk_disp = "n/a"
+        _hud_font = cv.FONT_HERSHEY_SIMPLEX
+        _hud_fs = 0.42
+        _hud_th = 1
+
+        def _put_right(label: str, y_px: int, bgr: tuple) -> None:
+            (tw, _), _bl = cv.getTextSize(label, _hud_font, _hud_fs, _hud_th)
+            x_px = max(8, _ww - tw - 10)
+            cv.putText(out, label, (x_px, y_px), _hud_font, _hud_fs, bgr, _hud_th, cv.LINE_AA)
+
+        _put_right(f"FPS:{fps:.0f}", 22, (0, 255, 0))
+        _put_right(f"A1 dH={_bh} dV={_bv}", 44, (200, 230, 255))
+        _put_right(f"S6 skew {_sk_disp}", 66, (160, 255, 200))
+
+        cv.imshow("SmartBinocular", out)
+
+        if _ml_log_enabled:
+            _prev_ml_env_int = int(ENV_CLASS_TO_INT.get(env_stable_for_hud, ENV_INT_UNKNOWN))
+
+    if ml_logger is not None:
+        ml_logger.close()
+
+    thermal_cap.stop()
+    nir_cap.stop()
+    cv.destroyAllWindows()
+    thesis_metrics.fusion_alpha = alpha
+    rep = thesis_metrics.finalize()
+    _ts = time.strftime("%Y%m%d-%H%M%S")
+    _session_path = os.path.join(metrics_dir, f"session_{_ts}.json")
+    _metrics_write_json(_session_path, rep)
+    print(thesis_metrics.summary_line(rep))
+    print("Báo cáo phiên (metrics):", _session_path)
+    print("Thoát.")
+
+
+if __name__ == "__main__":
+    main()

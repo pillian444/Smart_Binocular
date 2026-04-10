@@ -1,0 +1,611 @@
+"""thermal_pipeline.py — Thermal processing pipeline: 3DNR, BG model, anti-glare, ThermalProcessor, E1 detector."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+import cv2 as cv
+
+
+def thermal_highlight_need_compress(
+    frame_u8: np.ndarray,
+    high_pct: float = 99.0,
+    saturate_at: float = 240.0,
+) -> bool:
+    f = frame_u8.astype(np.float32)
+    p_hi = float(np.percentile(f, high_pct))
+    return p_hi >= saturate_at
+
+
+def thermal_glare_hud_should_apply(
+    frame_u8: np.ndarray,
+    high_pct: float = 99.5,
+    saturate_at: float = 252.0,
+    min_max_u8: float = 253.0,
+) -> bool:
+    """HUD GLARE thermal: chỉ khi đuôi histogram rất cao *và* có pixel gần bão hòa."""
+    f = frame_u8.astype(np.float32)
+    p_hi = float(np.percentile(f, high_pct))
+    mx = float(np.max(f))
+    return p_hi >= saturate_at and mx >= min_max_u8
+
+
+def thermal_anti_glare_should_apply(
+    frame_u8: np.ndarray,
+    high_pct: float = 99.0,
+    saturate_at: float = 240.0,
+) -> bool:
+    return thermal_highlight_need_compress(frame_u8, high_pct, saturate_at)
+
+
+def thermal_anti_glare(
+    frame_u8: np.ndarray,
+    high_pct: float = 99.0,
+    saturate_at: float = 240.0,
+    gamma: float = 0.74,
+) -> np.ndarray:
+    """C4 thermal: gamma trên pixel; không đổi geometry."""
+    if not thermal_highlight_need_compress(frame_u8, high_pct, saturate_at):
+        return frame_u8
+    f = frame_u8.astype(np.float32)
+    out = np.clip(np.power(f / 255.0, gamma) * 255.0, 0, 255)
+    return out.astype(np.uint8)
+
+
+def thermal_agc(frame: np.ndarray, low_pct: float = 2.0, high_pct: float = 98.0) -> np.ndarray:
+    """AGC: percentile stretch ra 0–255."""
+    f = frame.astype(np.float32)
+    lo = np.percentile(f, low_pct)
+    hi = np.percentile(f, high_pct)
+    if hi - lo < 1:
+        return frame
+    return np.clip((f - lo) * (255.0 / (hi - lo)), 0, 255).astype(np.uint8)
+
+
+def thermal_edge_enhance(frame: np.ndarray, strength: float = 0.2) -> np.ndarray:
+    """Laplacian edge enhance cho thermal."""
+    lap = cv.Laplacian(frame.astype(np.float32), cv.CV_32F, ksize=3)
+    return np.clip(frame.astype(np.float32) + strength * np.abs(lap), 0, 255).astype(np.uint8)
+
+
+class ThermalTemporalFilter:
+    """3DNR EMA: giảm nhiễu theo thời gian, rất rẻ trên 80x62."""
+
+    def __init__(self, alpha: float = 0.65):
+        self.alpha = alpha
+        self.ema = None
+
+    def process(self, frame: np.ndarray) -> np.ndarray:
+        f = frame.astype(np.float32)
+        if self.ema is None:
+            self.ema = f.copy()
+        else:
+            self.ema = self.alpha * f + (1 - self.alpha) * self.ema
+        return np.clip(self.ema, 0, 255).astype(np.uint8)
+
+
+class ThermalBackgroundModel:
+    """Cold frame background: trung bình N frame warmup, cập nhật chậm.
+    Trả về heat_map liên tục (float32, không binary) để hiện gradient."""
+
+    def __init__(self, warmup_frames: int = 40, adaptive_rate: float = 0.005):
+        self.warmup_frames = warmup_frames
+        self.adaptive_rate = adaptive_rate
+        self.cold_frame = None
+        self._buf: List[np.ndarray] = []
+        self.is_ready = False
+        self.frame_count = 0
+
+    def update(self, frame: np.ndarray) -> None:
+        f = frame.astype(np.float32)
+        self.frame_count += 1
+        if not self.is_ready:
+            self._buf.append(f)
+            if len(self._buf) >= self.warmup_frames:
+                self.cold_frame = np.mean(self._buf, axis=0)
+                self._buf = []
+                self.is_ready = True
+        else:
+            self.cold_frame = (1 - self.adaptive_rate) * self.cold_frame + self.adaptive_rate * f
+
+    def get_heat_map(self, frame: np.ndarray, floor: float = 3.0) -> Optional[np.ndarray]:
+        """Trả về heat map liên tục (0–255). floor = bỏ nhiễu nhỏ hơn ngưỡng."""
+        if not self.is_ready:
+            return None
+        diff = frame.astype(np.float32) - self.cold_frame
+        diff = np.maximum(diff - floor, 0)
+        mx = diff.max()
+        if mx < 1:
+            return np.zeros_like(frame, dtype=np.uint8)
+        return np.clip(diff * (255.0 / mx), 0, 255).astype(np.uint8)
+
+    def get_foreground_mask(
+        self,
+        frame: np.ndarray,
+        threshold: float = 18.0,
+        min_area: int = 12,
+        max_fg_ratio: float = 0.5,
+        morph_kernel_size: int = 5,
+        open_iterations: int = 2,
+        close_iterations: int = 1,
+    ) -> Optional[np.ndarray]:
+        """Mask nhị phân đã lọc nhiễu mạnh. Nếu foreground > max_fg_ratio thì coi như nhiễu → trả zeros."""
+        if not self.is_ready:
+            return None
+        diff = frame.astype(np.float32) - self.cold_frame
+        raw_mask = (diff > threshold).astype(np.uint8) * 255
+        k = int(max(3, morph_kernel_size))
+        if k % 2 == 0:
+            k += 1
+        kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (k, k))
+        cleaned = cv.morphologyEx(raw_mask, cv.MORPH_OPEN, kernel, iterations=max(0, int(open_iterations)))
+        cleaned = cv.morphologyEx(cleaned, cv.MORPH_CLOSE, kernel, iterations=max(0, int(close_iterations)))
+        fg_ratio = np.count_nonzero(cleaned) / cleaned.size
+        if fg_ratio > max_fg_ratio:
+            return np.zeros_like(cleaned)
+        contours, _ = cv.findContours(cleaned, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+        result = np.zeros_like(cleaned)
+        for c in contours:
+            if cv.contourArea(c) >= min_area:
+                cv.drawContours(result, [c], -1, 255, -1)
+        return result
+
+
+# ─── Task 1.3: Kalman background model ───────────────────────────────────────
+
+class KalmanThermalBackground:
+    """Per-pixel 1D Kalman filter for thermal background estimation.
+
+    Replaces the EMA-based ThermalBackgroundModel. No warmup period needed —
+    initialises with high uncertainty and converges naturally within ~5 frames.
+
+    Vectorised across all 80×62 = 4960 pixels simultaneously → ~0.5 ms/frame.
+
+    Interface is a drop-in superset of ThermalBackgroundModel:
+    same update() / get_heat_map() / get_foreground_mask() / is_ready / warmup_pct.
+    """
+
+    def __init__(
+        self,
+        warmup_frames: int = 1,        # kept for API compat; Kalman needs only 1
+        adaptive_rate: float = 0.005,  # unused; kept for API compat
+        process_noise: float = 0.5,    # Q: expected BG temperature drift per frame
+        measurement_noise: float = 4.0,  # R: thermal sensor noise variance (~±2°C)
+        init_uncertainty: float = 100.0, # P₀: large → fast initial convergence
+    ):
+        self.warmup_frames = int(max(1, warmup_frames))
+        self._Q = float(process_noise)
+        self._R = float(measurement_noise)
+        self._init_P = float(init_uncertainty)
+        self._x: Optional[np.ndarray] = None   # background estimate (float32)
+        self._P: Optional[np.ndarray] = None   # per-pixel covariance   (float32)
+        self.is_ready: bool = False
+        self.frame_count: int = 0
+
+    def update(self, frame: np.ndarray) -> None:
+        z = frame.astype(np.float32)
+        self.frame_count += 1
+        if self._x is None:
+            self._x = z.copy()
+            self._P = np.full_like(z, self._init_P, dtype=np.float32)
+            self.is_ready = True
+            return
+        K = self._P / (self._P + self._R)          # Kalman gain (element-wise)
+        self._x = self._x + K * (z - self._x)      # state update
+        self._P = (1.0 - K) * self._P + self._Q    # covariance update
+
+    @property
+    def cold_frame(self) -> Optional[np.ndarray]:
+        """Alias: background estimate (used by legacy code)."""
+        return self._x
+
+    @property
+    def warmup_pct(self) -> int:
+        return 100 if self.is_ready else 0
+
+    def get_heat_map(self, frame: np.ndarray, floor: float = 3.0) -> Optional[np.ndarray]:
+        if self._x is None:
+            return None
+        diff = np.maximum(frame.astype(np.float32) - self._x - floor, 0.0)
+        mx = float(diff.max())
+        if mx < 1.0:
+            return np.zeros_like(frame, dtype=np.uint8)
+        return np.clip(diff * (255.0 / mx), 0, 255).astype(np.uint8)
+
+    def get_foreground_mask(
+        self,
+        frame: np.ndarray,
+        threshold: float = 18.0,
+        min_area: int = 12,
+        max_fg_ratio: float = 0.5,
+        morph_kernel_size: int = 5,
+        open_iterations: int = 2,
+        close_iterations: int = 1,
+    ) -> Optional[np.ndarray]:
+        if self._x is None:
+            return None
+        diff = frame.astype(np.float32) - self._x
+        raw_mask = (diff > threshold).astype(np.uint8) * 255
+        k = int(max(3, morph_kernel_size))
+        if k % 2 == 0:
+            k += 1
+        kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (k, k))
+        cleaned = cv.morphologyEx(raw_mask, cv.MORPH_OPEN, kernel, iterations=max(0, int(open_iterations)))
+        cleaned = cv.morphologyEx(cleaned, cv.MORPH_CLOSE, kernel, iterations=max(0, int(close_iterations)))
+        if np.count_nonzero(cleaned) / cleaned.size > max_fg_ratio:
+            return np.zeros_like(cleaned)
+        contours, _ = cv.findContours(cleaned, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+        result = np.zeros_like(cleaned)
+        for c in contours:
+            if cv.contourArea(c) >= min_area:
+                cv.drawContours(result, [c], -1, 255, -1)
+        return result
+
+
+class ThermalProcessor:
+    """Pipeline thermal hoàn chỉnh: 3DNR → BG model → heat map gradient → AGC → EE."""
+
+    def __init__(
+        self,
+        warmup: int = 40,
+        anti_glare: bool = True,
+        *,
+        thermal_high_pct: float = 99.0,
+        thermal_saturate_at: float = 240.0,
+        thermal_gamma: float = 0.74,
+        thermal_floor: float = 2.0,
+        thermal_fg_threshold: float = 18.0,
+        thermal_edge_strength: float = 0.2,
+        thermal_agc_low_pct: float = 2.0,
+        thermal_agc_high_pct: float = 98.0,
+        detail_preserve_detect: bool = True,
+        detect_raw_mix: float = 0.55,
+        detail_grad_threshold: float = 9.0,
+        detail_threshold_relax: float = 3.0,
+        detect_use_anti_glare: bool = False,
+        thermal_3dnr_alpha: float = 0.65,
+        bilateral_display_enable: bool = True,
+        bilateral_d: int = 5,
+        bilateral_sigma_color: float = 15.0,
+        bilateral_sigma_space: float = 5.0,
+    ):
+        self.temporal = ThermalTemporalFilter(alpha=float(thermal_3dnr_alpha))
+        # Task 1.3: Kalman replaces EMA background model — no warmup counter needed
+        self.bg = KalmanThermalBackground(warmup_frames=warmup, adaptive_rate=0.005)
+        self.anti_glare_enabled = anti_glare
+        self.thermal_high_pct = float(thermal_high_pct)
+        self.thermal_saturate_at = float(thermal_saturate_at)
+        self.thermal_gamma = float(thermal_gamma)
+        self.thermal_floor = float(thermal_floor)
+        self.thermal_fg_threshold = float(thermal_fg_threshold)
+        self.thermal_edge_strength = float(thermal_edge_strength)
+        self.thermal_agc_low_pct = float(thermal_agc_low_pct)
+        self.thermal_agc_high_pct = float(thermal_agc_high_pct)
+        self.detail_preserve_detect = bool(detail_preserve_detect)
+        self.detect_raw_mix = float(np.clip(detect_raw_mix, 0.0, 1.0))
+        self.detail_grad_threshold = float(max(0.0, detail_grad_threshold))
+        self.detail_threshold_relax = float(max(0.0, detail_threshold_relax))
+        self.detect_use_anti_glare = bool(detect_use_anti_glare)
+        self.bilateral_display_enable = bool(bilateral_display_enable)
+        self.bilateral_d = int(max(1, bilateral_d))
+        if self.bilateral_d % 2 == 0:
+            self.bilateral_d += 1
+        self.bilateral_sigma_color = float(bilateral_sigma_color)
+        self.bilateral_sigma_space = float(bilateral_sigma_space)
+        self.last_detail_mode_active = False
+        self.last_detail_grad_mean = 0.0
+
+    def apply_env_runtime(
+        self,
+        merged_opt_cfg: Dict[str, Any],
+        thermal_extra: Optional[Dict[str, Any]] = None,
+        thermal_3dnr_alpha: Optional[float] = None,
+    ) -> None:
+        """[ENV] Cập nhật tham số thermal từ opt_cfg đã merge + extra; không reset BG model."""
+        m = merged_opt_cfg
+        self.thermal_high_pct = float(m["thermal_high_pct"])
+        self.thermal_saturate_at = float(m["thermal_saturate_at"])
+        self.thermal_gamma = float(m["thermal_gamma"])
+        self.thermal_floor = float(m["thermal_floor"])
+        self.thermal_fg_threshold = float(m["thermal_fg_threshold"])
+        self.thermal_edge_strength = float(m["thermal_edge_strength"])
+        self.thermal_agc_low_pct = float(m["thermal_agc_low_pct"])
+        self.thermal_agc_high_pct = float(m["thermal_agc_high_pct"])
+        te = thermal_extra or {}
+        if "thermal_detect_raw_mix" in te:
+            self.detect_raw_mix = float(np.clip(float(te["thermal_detect_raw_mix"]), 0.0, 1.0))
+        if "thermal_detail_grad_threshold" in te:
+            self.detail_grad_threshold = float(max(0.0, float(te["thermal_detail_grad_threshold"])))
+        if "thermal_detail_threshold_relax" in te:
+            self.detail_threshold_relax = float(max(0.0, float(te["thermal_detail_threshold_relax"])))
+        # Mỗi lần apply ENV preset: mặc định False; chỉ glare_heavy truyền True trong thermal_extra.
+        self.detect_use_anti_glare = bool(te.get("thermal_detect_use_anti_glare", False))
+        if thermal_3dnr_alpha is not None:
+            self.temporal.alpha = float(np.clip(float(thermal_3dnr_alpha), 0.35, 0.85))
+
+    @property
+    def is_ready(self) -> bool:
+        return self.bg.is_ready
+
+    @property
+    def warmup_pct(self) -> int:
+        return min(100, int(self.bg.frame_count / self.bg.warmup_frames * 100))
+
+    def process(
+        self, raw_frame: np.ndarray
+    ) -> tuple:
+        """Returns (denoised, enhanced, heat_map, fg_mask).
+
+        denoised: chỉ 3DNR (mode 7 style, mượt, ít nhiễu nền).
+        enhanced: (tùy chọn bilateral trên denoised) + AGC + EE — không ảnh hưởng heat/fg.
+        heat_map: gradient vùng nóng hơn nền (fusion).
+        fg_mask: mask nhị phân cho Surveillance.
+
+        Gọi một lần mỗi mẫu nhiệt mới khi skip_thermal_reprocess_when_same_timestamp bật.
+        """
+        denoised = self.temporal.process(raw_frame)
+        self.bg.update(denoised)
+
+        if self.detail_preserve_detect:
+            detect_mix = cv.addWeighted(
+                raw_frame.astype(np.float32),
+                self.detect_raw_mix,
+                denoised.astype(np.float32),
+                1.0 - self.detect_raw_mix,
+                0,
+            )
+            detect_src = np.clip(detect_mix, 0, 255).astype(np.uint8)
+            gx = cv.Sobel(detect_src, cv.CV_32F, 1, 0, ksize=3)
+            gy = cv.Sobel(detect_src, cv.CV_32F, 0, 1, ksize=3)
+            grad_mag = cv.magnitude(gx, gy)
+            grad_mean = float(np.mean(grad_mag))
+            detail_mode = grad_mean >= self.detail_grad_threshold
+            self.last_detail_grad_mean = grad_mean
+            self.last_detail_mode_active = detail_mode
+            morph_kernel = 3
+            open_iters = 0 if detail_mode else 1
+            close_iters = 1
+            fg_threshold = max(8.0, self.thermal_fg_threshold - (self.detail_threshold_relax if detail_mode else 0.0))
+        else:
+            detect_src = denoised
+            self.last_detail_grad_mean = 0.0
+            self.last_detail_mode_active = False
+            morph_kernel = 3
+            open_iters = 1
+            close_iters = 1
+            fg_threshold = self.thermal_fg_threshold
+
+        d_for_detect = (
+            thermal_anti_glare(
+                detect_src,
+                high_pct=self.thermal_high_pct,
+                saturate_at=self.thermal_saturate_at,
+                gamma=self.thermal_gamma,
+            )
+            if self.anti_glare_enabled and self.detect_use_anti_glare
+            else detect_src
+        )
+        if self.bilateral_display_enable:
+            display_src = cv.bilateralFilter(
+                denoised,
+                self.bilateral_d,
+                self.bilateral_sigma_color,
+                self.bilateral_sigma_space,
+            )
+        else:
+            display_src = denoised
+        agc = thermal_agc(display_src, low_pct=self.thermal_agc_low_pct, high_pct=self.thermal_agc_high_pct)
+        agc = (
+            thermal_anti_glare(
+                agc,
+                high_pct=self.thermal_high_pct,
+                saturate_at=self.thermal_saturate_at,
+                gamma=self.thermal_gamma,
+            )
+            if self.anti_glare_enabled
+            else agc
+        )
+        enhanced = thermal_edge_enhance(agc, strength=self.thermal_edge_strength)
+        heat_map = self.bg.get_heat_map(d_for_detect, floor=self.thermal_floor)
+        fg_mask = self.bg.get_foreground_mask(
+            d_for_detect,
+            threshold=fg_threshold,
+            min_area=12,
+            morph_kernel_size=morph_kernel,
+            open_iterations=open_iters,
+            close_iterations=close_iters,
+        )
+        return denoised, enhanced, heat_map, fg_mask
+
+
+class ThermalAnomalyDetectorLite:
+    """[FEATURE] E1-lite thermal detection.
+
+    Input: thermal_raw, thermal_denoised, heat_map, fg_mask, jerk_active
+    Output: candidate_mask (uint8), blobs [{cx, cy, area, score}]
+    """
+
+    def __init__(
+        self,
+        *,
+        local_kernel: int = 5,
+        z_thresh: float = 1.25,
+        heat_thresh: float = 46.0,
+        min_area: int = 10,
+        raw_mix: float = 0.45,
+    ):
+        k = int(max(3, local_kernel))
+        if k % 2 == 0:
+            k += 1
+        self.local_kernel = k
+        self.z_thresh = float(z_thresh)
+        self.heat_thresh = float(heat_thresh)
+        self.min_area = int(max(3, min_area))
+        self.raw_mix = float(np.clip(raw_mix, 0.0, 1.0))
+
+    def process(
+        self,
+        thermal_raw: np.ndarray,
+        thermal_denoised: np.ndarray,
+        heat_map: Optional[np.ndarray],
+        fg_mask: Optional[np.ndarray],
+        *,
+        jerk_active: bool = False,
+    ) -> tuple:
+        if thermal_raw is None or thermal_denoised is None:
+            return np.zeros((1, 1), dtype=np.uint8), []
+
+        src_f = cv.addWeighted(
+            thermal_raw.astype(np.float32),
+            self.raw_mix,
+            thermal_denoised.astype(np.float32),
+            1.0 - self.raw_mix,
+            0,
+        )
+        src_u8 = np.clip(src_f, 0, 255).astype(np.uint8)
+        sf = src_u8.astype(np.float32)
+        k = self.local_kernel
+        local_mean = cv.blur(sf, (k, k))
+        local_sq_mean = cv.blur(sf * sf, (k, k))
+        local_std = np.sqrt(np.maximum(local_sq_mean - local_mean * local_mean, 0.0) + 1.0)
+        z_map = (sf - local_mean) / (local_std + 1e-6)
+
+        z_thr = self.z_thresh + (0.30 if jerk_active else 0.0)
+        z_mask = z_map > z_thr
+        if heat_map is not None:
+            hm_thr = self.heat_thresh + (8.0 if jerk_active else 0.0)
+            hm_mask = heat_map.astype(np.float32) > hm_thr
+        else:
+            hm_mask = np.zeros_like(z_mask, dtype=bool)
+
+        if fg_mask is not None and fg_mask.shape == src_u8.shape:
+            base_mask = fg_mask > 0
+        else:
+            base_mask = hm_mask | (z_map > (z_thr + 0.35))
+
+        cand = (base_mask & (z_mask | hm_mask)).astype(np.uint8) * 255
+        kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (3, 3))
+        cand = cv.morphologyEx(cand, cv.MORPH_OPEN, kernel, iterations=1)
+        cand = cv.morphologyEx(cand, cv.MORPH_CLOSE, kernel, iterations=1)
+        if jerk_active:
+            cand = cv.erode(cand, kernel, iterations=1)
+
+        contours, _ = cv.findContours(cand, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+        blobs: List[Dict[str, float]] = []
+        for c in contours:
+            area = float(cv.contourArea(c))
+            if area < self.min_area:
+                continue
+            m = cv.moments(c)
+            if abs(m["m00"]) < 1e-6:
+                continue
+            cx = float(m["m10"] / m["m00"])
+            cy = float(m["m01"] / m["m00"])
+            obj_mask = np.zeros_like(cand)
+            cv.drawContours(obj_mask, [c], -1, 255, -1)
+            idx = obj_mask > 0
+            z_mean = float(np.mean(z_map[idx])) if np.any(idx) else 0.0
+            hm_mean = float(np.mean(heat_map[idx])) if (heat_map is not None and np.any(idx)) else 0.0
+            z_norm = float(np.clip((z_mean - self.z_thresh) / 3.0, 0.0, 1.0))
+            hm_norm = float(np.clip(hm_mean / 255.0, 0.0, 1.0))
+            score = 0.65 * z_norm + 0.35 * hm_norm
+            blobs.append({"cx": cx, "cy": cy, "area": area, "score": score})
+        blobs.sort(key=lambda b: (b["score"], b["area"]), reverse=True)
+        return cand, blobs
+
+
+# ─── Task 1.8: MAD anomaly detector ──────────────────────────────────────────
+
+class ThermalMADAnomalyDetector:
+    """E1 upgrade: Median Absolute Deviation anomaly detection (Leys et al., 2013).
+
+    More robust than local z-score to asymmetric thermal distributions and
+    isolated hot pixels. Includes a temporal integrator to prevent single-frame
+    noise triggers.
+
+    Cost: ~0.3 ms on 80×62.
+    Returns: (anomaly_score: float, anomaly_active: bool, blobs: list)
+    """
+
+    def __init__(
+        self,
+        *,
+        mad_z_thresh: float = 3.5,
+        min_fg_pixels: int = 5,
+        temporal_window: int = 3,   # fire only after N consecutive anomaly frames
+        min_area: int = 10,
+        heat_weight: float = 0.35,  # weight of heat_map score vs MAD z-score
+    ):
+        self.mad_z_thresh = float(mad_z_thresh)
+        self.min_fg_pixels = int(min_fg_pixels)
+        self.temporal_window = int(max(1, temporal_window))
+        self.min_area = int(max(3, min_area))
+        self.heat_weight = float(np.clip(heat_weight, 0.0, 1.0))
+        self._consecutive: int = 0
+        self.anomaly_score: float = 0.0
+        self.anomaly_active: bool = False
+
+    def process(
+        self,
+        thermal_frame: np.ndarray,
+        fg_mask: Optional[np.ndarray],
+        heat_map: Optional[np.ndarray] = None,
+        *,
+        jerk_active: bool = False,
+    ) -> tuple:
+        if fg_mask is not None and np.any(fg_mask > 0):
+            fg_pixels = thermal_frame.astype(np.float32)[fg_mask > 0]
+        else:
+            fg_pixels = thermal_frame.astype(np.float32).ravel()
+
+        if len(fg_pixels) < self.min_fg_pixels:
+            self.anomaly_score = 0.0
+            self._consecutive = 0
+            self.anomaly_active = False
+            return 0.0, False, []
+
+        med = float(np.median(fg_pixels))
+        mad = float(np.median(np.abs(fg_pixels - med)))
+        modified_z = 0.6745 * (fg_pixels - med) / (mad + 1e-6)
+        thresh = self.mad_z_thresh + (0.5 if jerk_active else 0.0)
+        self.anomaly_score = float(np.mean(modified_z > thresh))
+
+        if self.anomaly_score > 0.05:
+            self._consecutive += 1
+        else:
+            self._consecutive = 0
+        self.anomaly_active = self._consecutive >= self.temporal_window
+
+        blobs: List[Dict[str, float]] = []
+        if fg_mask is not None and self.anomaly_active:
+            contours, _ = cv.findContours(
+                (fg_mask > 0).astype(np.uint8) * 255,
+                cv.RETR_EXTERNAL,
+                cv.CHAIN_APPROX_SIMPLE,
+            )
+            tf = thermal_frame.astype(np.float32)
+            for c in contours:
+                area = float(cv.contourArea(c))
+                if area < self.min_area:
+                    continue
+                m = cv.moments(c)
+                if abs(m["m00"]) < 1e-6:
+                    continue
+                cx = float(m["m10"] / m["m00"])
+                cy = float(m["m01"] / m["m00"])
+                obj_mask = np.zeros_like(fg_mask)
+                cv.drawContours(obj_mask, [c], -1, 255, -1)
+                idx = obj_mask > 0
+                if np.any(idx):
+                    zvals = 0.6745 * (tf[idx] - med) / (mad + 1e-6)
+                    z_norm = float(np.clip((float(np.mean(zvals)) - self.mad_z_thresh) / 3.0, 0.0, 1.0))
+                else:
+                    z_norm = 0.0
+                hm_norm = float(np.clip(np.mean(heat_map.astype(np.float32)[idx]) / 255.0, 0.0, 1.0)) \
+                    if (heat_map is not None and np.any(idx)) else 0.0
+                score = (1.0 - self.heat_weight) * z_norm + self.heat_weight * hm_norm
+                blobs.append({"cx": cx, "cy": cy, "area": area, "score": score})
+            blobs.sort(key=lambda b: (b["score"], b["area"]), reverse=True)
+
+        return self.anomaly_score, self.anomaly_active, blobs
