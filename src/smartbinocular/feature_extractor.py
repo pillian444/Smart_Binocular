@@ -38,6 +38,12 @@ def _compute_entropy(gray: np.ndarray) -> float:
     return float(-np.sum(nz * np.log2(nz)))
 
 
+def _nir_saturation_mean_bgr(small_bgr: np.ndarray) -> float:
+    """Mean OpenCV HSV S-channel on small BGR (same resize as nir_gray). Range [0, 255]."""
+    hsv = cv.cvtColor(small_bgr, cv.COLOR_BGR2HSV)
+    return float(hsv[:, :, 1].mean())
+
+
 def _optical_stats(gray: np.ndarray) -> tuple[float, float, float, float, float, float, float]:
     """Return (mean, std, entropy, p95, glare_score, sharpness, dark_fraction).
 
@@ -125,11 +131,16 @@ class FeatureExtractor:
 
     TEMPORAL_WINDOW: int = 10
 
+    # EMA smoothing factor for nir_blue_mean_ema (B-channel mean over nir_small_bgr).
+    # Matches ml_posterior_ema_alpha default for consistency; not the same as NIR_B_EMA in main.py.
+    BLUE_EMA_ALPHA: float = 0.55
+
     def __init__(self) -> None:
         self._nir_brightness_window: deque[float] = deque(maxlen=self.TEMPORAL_WINDOW)
         self._thm_mean_window: deque[float] = deque(maxlen=self.TEMPORAL_WINDOW)
         self._prev_gray: Optional[np.ndarray] = None
         self._prev_motion_mag: float = 0.0
+        self._nir_blue_mean_ema: Optional[float] = None  # seeded on first frame
 
     def reset_sequence(self) -> None:
         """Reset all stateful windows. Call at sequence boundaries (C7)."""
@@ -137,6 +148,7 @@ class FeatureExtractor:
         self._thm_mean_window.clear()
         self._prev_gray = None
         self._prev_motion_mag = 0.0
+        self._nir_blue_mean_ema = None  # reset EMA between unrelated sequences
 
     def extract(
         self,
@@ -159,7 +171,7 @@ class FeatureExtractor:
 
         Parameters
         ----------
-        cache:            Precomputed FrameCache (nir_gray used for optical stats).
+        cache:            Precomputed FrameCache (nir_gray + nir_small_bgr for optical stats).
         nir_channel:      "nir" or "rgb" — determines normalization group.
         thermal_channel:  "lwir" or "none" — gates thermal feature extraction.
         ts:               Unix timestamp (0.0 for offline with unknown time).
@@ -174,7 +186,17 @@ class FeatureExtractor:
 
         # ── CORE optical stats ────────────────────────────────────────────────
         mean, std, entropy, p95, glare, sharpness, dark_frac = _optical_stats(gray)
+        sat_mean = _nir_saturation_mean_bgr(cache.nir_small_bgr)
         hour_sin, hour_cos = encode_hour(ts)
+
+        # ── Blue-channel EMA (nir_blue_mean_ema — feature #12) ───────────────
+        # B channel = index 0 in BGR. DISTINCT from main.py's nir_b_ema (brightness EMA).
+        blue_mean = float(cache.nir_small_bgr[:, :, 0].mean())
+        if self._nir_blue_mean_ema is None:
+            self._nir_blue_mean_ema = blue_mean  # seed on first frame
+        else:
+            a = self.BLUE_EMA_ALPHA
+            self._nir_blue_mean_ema = a * blue_mean + (1.0 - a) * self._nir_blue_mean_ema
 
         # ── THERMAL (optional) ────────────────────────────────────────────────
         thm_mean = thm_std = thm_max = thm_p95p05 = thm_fg = thm_anom = None
@@ -225,9 +247,11 @@ class FeatureExtractor:
             nir_glare_score=glare,
             nir_sharpness=sharpness,
             nir_dark_fraction=dark_frac,
+            nir_saturation_mean=sat_mean,
             hour_of_day_sin=hour_sin,
             hour_of_day_cos=hour_cos,
             prev_env_class=prev_env_class,
+            nir_blue_mean_ema=self._nir_blue_mean_ema,
             # THERMAL
             thm_mean=thm_mean,
             thm_std=thm_std,

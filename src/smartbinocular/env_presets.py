@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple  # noqa: F401
 
 
 def _format_env_apply_log(preset_name: str, pobj: Dict[str, Any]) -> str:
@@ -180,18 +180,6 @@ def build_env_presets() -> Dict[str, Any]:
                                "shadows": 0.0, "highlights": 0.0},
             "thermal_3dnr_alpha": 0.62,
         },
-        "indoor": {
-            "label": "indoor",
-            "opt_overrides": {
-                "temporal_prev_weight": 0.40,
-                "display_l_max": 240,
-            },
-            "thermal_extra": {},
-            "e1_overrides": {"feature_e1_z_thresh": 1.2},
-            "display_grade": {"brightness": 0.0, "contrast": 1.03, "saturation": 1.05, "warmth": 0.015,
-                               "shadows": 0.0, "highlights": 0.0},
-            "thermal_3dnr_alpha": None,
-        },
         "night_fog": {
             "label": "night_fog",
             "opt_overrides": {
@@ -256,10 +244,123 @@ def build_env_presets() -> Dict[str, Any]:
                                "shadows": 0.0, "highlights": 0.0},
             "thermal_3dnr_alpha": None,
         },
+        # ── ENV_CLASS-aligned presets (v4 bucket dispatch) ────────────────────
+        # These mirror the 9 ENV_CLASS names so env_controller can accept them directly.
+        "night_clear": {
+            "label": "night_clear",
+            "opt_overrides": {
+                "temporal_prev_weight": 0.50,
+                "display_l_max": 236,
+                "display_l_max_when_glare": 200,
+                "nir_gamma": 0.70,
+            },
+            "thermal_extra": {},
+            "e1_overrides": {"feature_e1_z_thresh": 1.05, "feature_e1_min_area": 8},
+            "display_grade": {"brightness": 0.04, "contrast": 1.05, "saturation": 1.0,
+                               "warmth": 0.0, "shadows": 0.0, "highlights": 0.0},
+            "thermal_3dnr_alpha": 0.72,
+        },
+        "normal_night": {
+            "label": "normal_night",
+            "opt_overrides": {
+                "temporal_prev_weight": 0.46,
+                "display_l_max": 238,
+                "display_l_max_when_glare": 204,
+                "nir_gamma": 0.70,
+            },
+            "thermal_extra": {},
+            "e1_overrides": {"feature_e1_z_thresh": 1.1, "feature_e1_min_area": 8},
+            "display_grade": {"brightness": 0.05, "contrast": 1.06, "saturation": 1.0,
+                               "warmth": 0.0, "shadows": 0.0, "highlights": 0.0},
+            "thermal_3dnr_alpha": 0.68,
+        },
+        "normal_day": {
+            "label": "normal_day",
+            "opt_overrides": {
+                "temporal_prev_weight": 0.34,
+                "display_l_max": 242,
+                "display_l_max_when_glare": 210,
+                "nir_high_pct": 96.0,
+                "nir_saturate_at": 236.0,
+            },
+            "thermal_extra": {},
+            "e1_overrides": {},
+            "display_grade": {"brightness": 0.0, "contrast": 1.0, "saturation": 1.08,
+                               "warmth": 0.0, "shadows": 0.0, "highlights": 0.0},
+            "thermal_3dnr_alpha": 0.62,
+        },
+        "glare": {
+            "label": "glare",
+            "opt_overrides": {
+                "display_l_max": 232,
+                "display_l_max_when_glare": 194,
+                "temporal_prev_weight": 0.48,
+                "nir_high_pct": 93.0,
+                "nir_saturate_at": 228.0,
+            },
+            "thermal_extra": {"thermal_detect_use_anti_glare": True},
+            "e1_overrides": {"feature_e1_z_thresh": 1.55},
+            "display_grade": {"brightness": -0.03, "contrast": 0.94, "saturation": 0.92,
+                               "warmth": 0.0, "shadows": 0.0, "highlights": -0.05},
+            "thermal_3dnr_alpha": None,
+        },
+        "nir_night": {
+            "label": "nir_night",
+            "opt_overrides": {
+                "temporal_prev_weight": 0.44,
+                "display_l_max": 238,
+                "display_l_max_when_glare": 204,
+                "nir_enhancer_clahe_clip_scale": 1.2,
+            },
+            "thermal_extra": {},
+            "e1_overrides": {"feature_e1_z_thresh": 1.15, "feature_e1_min_area": 8},
+            "display_grade": {"brightness": 0.03, "contrast": 1.04, "saturation": 1.0,
+                               "warmth": 0.0, "shadows": 0.0, "highlights": 0.0},
+            "thermal_3dnr_alpha": 0.70,
+        },
+        "rain": {
+            "label": "rain",
+            "opt_overrides": {
+                "temporal_prev_weight": 0.50,
+                "display_l_max": 236,
+                "display_l_max_when_glare": 202,
+                "rain_median_frames": 3,
+            },
+            "thermal_extra": {},
+            "e1_overrides": {"feature_e1_z_thresh": 1.35, "feature_e1_min_area": 12},
+            "display_grade": {"brightness": 0.02, "contrast": 1.06, "saturation": 0.95,
+                               "warmth": 0.0, "shadows": 0.0, "highlights": 0.0},
+            "thermal_3dnr_alpha": 0.65,
+        },
+        "transition": {
+            "label": "transition",
+            "opt_overrides": {
+                "temporal_prev_weight": 0.40,
+                "display_l_max": 240,
+                "display_l_max_when_glare": 206,
+            },
+            "thermal_extra": {},
+            "e1_overrides": {},
+            "display_grade": {},
+            "thermal_3dnr_alpha": None,
+        },
     }
 
 
 ENV_PRESETS: Dict[str, Any] = build_env_presets()
+
+# [ENV] Asymmetric hysteresis overrides per-preset: (onset_frames, decay_frames).
+# onset = frames needed to switch TO this preset; decay = frames needed to leave it.
+_TRANSITION_HYSTERESIS: Dict[str, Tuple[int, int]] = {
+    "glare":       (2, 20),
+    "glare_heavy": (2, 20),
+    # Rain: slow onset (10) to debounce brief drops; slow decay (25) to keep smoothing.
+    "rain":        (10, 25),
+    # Transition: slowest onset (12) + very slow decay (30); transition is a catch-all.
+    "transition":  (12, 30),
+    # Fog: moderate onset (6), moderate decay (18); fog usually develops gradually.
+    "fog":         (6, 18),
+}
 
 # [ENV] Priority đơn nhãn (khi không khớp compound)
 _ENV_SINGLE_PRIORITY: Tuple[str, ...] = (
@@ -273,12 +374,16 @@ _ENV_SINGLE_PRIORITY: Tuple[str, ...] = (
     "cluttered_bg",
     "high_contrast",
     "clear_day",
-    "indoor",
 )
 
 
 def select_env_preset_from_tags(tags: Set[str]) -> str:
-    """Chọn một preset từ tập tag; ưu tiên cặp ghép rồi priority đơn."""
+    """Chọn một preset từ tập tag; ưu tiên cặp ghép rồi priority đơn.
+
+    Used by the auto_rule rule-based fallback path only. When ML is active
+    and top-1 confidence passes ml_confidence_threshold, compound decisions
+    are handled by compose_env_from_ml_top2 instead.
+    """
     if not tags:
         return "default"
     if "night" in tags and "fog" in tags:
@@ -295,24 +400,175 @@ def select_env_preset_from_tags(tags: Set[str]) -> str:
     return "default"
 
 
+_PRESET_TO_ENV_CLASS: Dict[str, str] = {
+    "night":                    "normal_night",
+    "low_light":                "nir_night",
+    "glare_heavy":              "glare",
+    "backlight":                "backlight",
+    "backlight_high_contrast":  "backlight",
+    "fog":                      "fog",
+    "haze":                     "fog",
+    "night_fog":                "fog",
+    "clear_day":                "normal_day",
+    "day_glare":                "glare",
+    "high_contrast":            "normal_day",
+    "cluttered_bg":             "normal_night",
+    "low_light_cluttered":      "nir_night",
+    "default":                  "normal_night",
+}
+
+
+def auto_rule_preset_to_env_class(preset_name: str) -> str:
+    """Map old auto_rule preset name → ENV_CLASS string for bucket dispatch.
+
+    Used by auto_rule rule-based fallback only; ML-driven compound decisions
+    go through compose_env_from_ml_top2.
+    """
+    return _PRESET_TO_ENV_CLASS.get(preset_name, "normal_night")
+
+
+# ── ML top-2 compositor ──────────────────────────────────────────────────────
+
+# Night-axis classes: collapse any pair to one label (no "two nights").
+_NIGHT_AXIS: frozenset = frozenset({"night_clear", "normal_night", "nir_night"})
+# Day-axis classes: treated as noise when paired with a night-axis class.
+_DAY_AXIS: frozenset = frozenset({"normal_day"})
+# Secondary hints we actually act on; all other class_2 values are dropped.
+_VALID_SECONDARY_HINTS: frozenset = frozenset({"fog", "rain", "glare"})
+
+# Light opt_cfg tweaks applied on top of the primary preset when a secondary
+# hint is present. Primary preset owns bucket selection; keep deltas small.
+_SECONDARY_HINT_OPT_DELTA: Dict[str, Dict[str, Any]] = {
+    # Primary = night; secondary = "also fog" → minor dehaze / fusion nudge
+    "fog":          {"fusion_alpha_boost": 0.05},
+    # Primary = fog; secondary = "also night" → minor tone / temporal tweak
+    "night_clear":  {"temporal_prev_weight": 0.48, "nir_gamma": 0.72},
+    "normal_night": {"temporal_prev_weight": 0.46, "nir_gamma": 0.72},
+    "nir_night":    {"temporal_prev_weight": 0.46},
+    # Light glare suppression overlay (when primary is not already glare)
+    "glare":        {"nir_high_pct": 93.0, "nir_saturate_at": 228.0},
+    # Rain smoothing nudge (when primary is not rain)
+    "rain":         {"temporal_prev_weight": 0.50},
+}
+
+
+def compose_env_from_ml_top2(
+    *,
+    class_1: Optional[str],
+    proba_1: float,
+    class_2: Optional[str],
+    proba_2: float,
+    primary_threshold: float,
+    secondary_threshold: float,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Map ML top-1/top-2 predictions to (effective_env_class, secondary_hint).
+
+    Returns (None, None) when ML must not drive env (caller uses rule-based
+    fallback). Otherwise returns the ENV_CLASS name for OPTICAL_BUCKET_DISPATCH
+    and an optional secondary hint for light opt_cfg tweaks via apply_secondary_hint.
+
+    Invariant: when class_1 ∈ (_NIGHT_AXIS ∪ _DAY_AXIS), env_class == class_1.
+    Interference (fog/rain/glare) replaces env_class ONLY when it is top-1 (Rules 8/9).
+
+    Rules (in priority order):
+      1. top-1 below primary_threshold → (None, None)
+      2. top-2 absent / == class_1 / below secondary_threshold → (class_1, None)
+      3. Redundant night-axis pair → (class_1, None)
+      4a. Night primary + day secondary → (class_1, None); day treated as noise
+      4b. Day primary + night secondary → (class_2, None); day treated as noise
+      5. Night primary + fog secondary → (class_1, "fog")   [illumination-primary + hint]
+      6. Night primary + rain secondary → (class_1, "rain") [illumination-primary + hint]
+      7. Day primary + {fog|rain|glare} secondary → (class_1, class_2)  [day-primary + hint]
+      8. Fog primary + night secondary → (class_1, class_2) [interference-primary; existing]
+      9. Rain primary + night secondary → (class_1, class_2) [interference-primary; symmetric]
+      10. Any other pair → (class_1, class_2 if in _VALID_SECONDARY_HINTS else None)
+    """
+    if not class_1 or proba_1 < primary_threshold:
+        return None, None
+
+    if (
+        class_2 is None
+        or class_2 == class_1
+        or proba_2 < secondary_threshold
+    ):
+        return class_1, None
+
+    # Rule 3: redundant night-axis pair → collapse to top-1
+    if class_1 in _NIGHT_AXIS and class_2 in _NIGHT_AXIS:
+        return class_1, None
+
+    # Rule 4a: night primary + day secondary → drop day as noise
+    if class_1 in _NIGHT_AXIS and class_2 in _DAY_AXIS:
+        return class_1, None
+
+    # Rule 4b: day primary + night secondary → prefer night (day treated as noise)
+    if class_1 in _DAY_AXIS and class_2 in _NIGHT_AXIS:
+        return class_2, None
+
+    # Rule 5: night primary + fog secondary → full night path, light fog hint
+    if class_1 in _NIGHT_AXIS and class_2 == "fog":
+        return class_1, "fog"
+
+    # Rule 6: night primary + rain secondary → full night path, light rain hint
+    if class_1 in _NIGHT_AXIS and class_2 == "rain":
+        return class_1, "rain"
+
+    # Rule 7: day primary + weather secondary → day stays env_class, weather as hint
+    if class_1 in _DAY_AXIS and class_2 in _VALID_SECONDARY_HINTS:
+        return class_1, class_2
+
+    # Rule 8: fog primary + night secondary → full fog path, light night hint
+    if class_1 == "fog" and class_2 in _NIGHT_AXIS:
+        return class_1, class_2
+
+    # Rule 9: rain primary + night secondary → full rain path, light night hint
+    # night flavors ARE in _SECONDARY_HINT_OPT_DELTA → apply_secondary_hint applies nudge.
+    if class_1 == "rain" and class_2 in _NIGHT_AXIS:
+        return class_1, class_2
+
+    # Rule 10: other pairs — keep secondary only if in the curated hint set
+    hint = class_2 if class_2 in _VALID_SECONDARY_HINTS else None
+    return class_1, hint
+
+
+def apply_secondary_hint(
+    opt_cfg: Dict[str, Any], hint: Optional[str]
+) -> Dict[str, Any]:
+    """Overlay minor opt_cfg tweaks for a secondary ML hint.
+
+    Only keys present in _VALID_OPT_OVERRIDES_KEYS are applied.
+    Returns a new dict; never mutates opt_cfg.
+    """
+    from smartbinocular.config import _VALID_OPT_OVERRIDES_KEYS
+
+    if not hint:
+        return dict(opt_cfg)
+    delta = _SECONDARY_HINT_OPT_DELTA.get(hint) or {}
+    merged = dict(opt_cfg)
+    merged.update({k: v for k, v in delta.items() if k in _VALID_OPT_OVERRIDES_KEYS})
+    return merged
+
+
 def infer_env_tags_auto_rule(
     *,
     nir_b_ema: Optional[float],
-    is_night_mode: bool,
     nir_gray_std: Optional[float],
     glare_nir: bool,
     haze_config_on: bool,
     std_low: float,
     std_high: float,
 ) -> Set[str]:
-    """Rule-based nhẹ: không ML; std tính trên gray downscale."""
+    """Rule-based nhẹ: không ML; std tính trên gray downscale.
+
+    Tag ``night`` / ``low_light`` chỉ từ ``nir_b_ema`` (không dùng cờ đêm từ pipeline NIR).
+    """
     tags: Set[str] = set()
     if haze_config_on:
         tags.add("fog")
-    if is_night_mode:
-        tags.add("night")
     if nir_b_ema is not None:
-        if not is_night_mode and nir_b_ema < 38.0:
+        if nir_b_ema < 25.0:
+            tags.add("night")
+        elif nir_b_ema < 38.0:
             tags.add("low_light")
         if nir_b_ema >= 95.0:
             tags.add("clear_day")
@@ -328,8 +584,6 @@ def infer_env_tags_auto_rule(
     # Heuristic backlight: sáng đuôi nhưng trung bình không cực cao
     if glare_nir and nir_b_ema is not None and 45.0 <= nir_b_ema < 85.0:
         tags.add("backlight")
-    if nir_b_ema is not None and 55.0 <= nir_b_ema < 88.0 and not is_night_mode and not glare_nir:
-        tags.add("indoor")
     return tags
 
 
@@ -353,6 +607,14 @@ class EnvPresetController:
         self._candidate = None
         self._streak = 0
 
+    def _hysteresis_threshold(self, desired: str) -> int:
+        """Return per-transition frame threshold (onset or decay)."""
+        if desired in _TRANSITION_HYSTERESIS:
+            return _TRANSITION_HYSTERESIS[desired][0]
+        if self.stable_name in _TRANSITION_HYSTERESIS:
+            return _TRANSITION_HYSTERESIS[self.stable_name][1]
+        return self.hysteresis_frames
+
     def update(self, desired: str) -> str:
         d = desired if desired in ENV_PRESETS else self.fallback
         if d == self.stable_name:
@@ -364,7 +626,7 @@ class EnvPresetController:
             self._streak = 1
         else:
             self._streak += 1
-        if self._streak >= self.hysteresis_frames:
+        if self._streak >= self._hysteresis_threshold(d):
             self.stable_name = d
             self._candidate = None
             self._streak = 0
@@ -376,7 +638,7 @@ def merge_opt_cfg_with_preset(opt_cfg_base: Dict[str, Any], preset_name: str) ->
 
     Validates override keys against _VALID_OPT_OVERRIDES_KEYS; warns on unknown keys.
     """
-    from config import _VALID_OPT_OVERRIDES_KEYS
+    from smartbinocular.config import _VALID_OPT_OVERRIDES_KEYS
     merged = dict(opt_cfg_base)
     p = ENV_PRESETS.get(preset_name) or ENV_PRESETS["default"]
     overrides = p.get("opt_overrides", {})

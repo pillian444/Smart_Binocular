@@ -26,7 +26,7 @@ Usage:
         --skip-null-labels
 
 Supported datasets: image2weather, weather_time, mwd, weather11, llvip_nir,
-    darkface, exdark_street, glare_street, indoor_cvpr, backlight
+    darkface, exdark_street, glare_street, backlight, gray_nir
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ _IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 # Datasets that subsample with shuffle + jittered cap (see --max-env-samples).
 _ENV_SUBSAMPLED_DATASETS = frozenset(
-    {"darkface", "exdark_street", "glare_street", "indoor_cvpr", "backlight"}
+    {"darkface", "exdark_street", "glare_street", "backlight", "gray_nir"}
 )
 _DEFAULT_ENV_CAP = 3000
 
@@ -438,6 +438,39 @@ class BacklightSource(DatasetSourceBase):
             yield bgr, None, 0.0, "all", True
 
 
+# ── Gray / IMX290 NIR-assisted (field grayscale-like mono) ───────────────────
+
+class GrayNIRSource(DatasetSourceBase):
+    """Field NIR-dominant mono (e.g. IMX290 in dark + NIR assist). ENV label ``nir_night``.
+
+    Layout: ``data/weather/gray/**/*.{jpg,png,...}`` — synthetic key ``all`` → ``gray_nir`` in
+    ``label_mapping.yaml``. Uses ``nir_channel=rgb`` for scaler grouping (C10).
+    """
+    nir_channel = "rgb"
+    thermal_channel = "none"
+    has_motion = False
+    has_temporal = False
+    source_tag = "offline_gray_nir"
+    label_mapping_key = "gray_nir"
+
+    def __init__(self, root: Path, max_files: Optional[int] = None, rng_seed: int = 42):
+        self.root = Path(root)
+        self.max_files = max_files
+        self.rng_seed = rng_seed
+
+    def iter_frames(self) -> Iterator[FrameYield]:
+        rng = random.Random(self.rng_seed)
+        paths = [p for p in self.root.rglob("*") if p.is_file() and p.suffix.lower() in _IMG_EXTS]
+        rng.shuffle(paths)
+        if self.max_files is not None:
+            paths = paths[: self.max_files]
+        for img_path in paths:
+            bgr = self._load_image(img_path)
+            if bgr is None:
+                continue
+            yield bgr, None, 0.0, "all", True
+
+
 # ── ExDark street (Boat, Bus, Car, Motorbike) → normal_night ──────────────────
 
 _EXDARK_STREET = frozenset({"boat", "bus", "car", "motorbike"})
@@ -522,46 +555,6 @@ class GlareStreetSource(DatasetSourceBase):
             yield bgr, None, 0.0, "glare", True
 
 
-# ── Indoor CVPR (subset of scene folders) → indoor ───────────────────────────
-
-_INDOOR_CVPR_SCENES = ("bar", "bedroom", "kitchen", "classroom", "mall", "office")
-
-
-class IndoorCVPRSource(DatasetSourceBase):
-    """Indoor CVPR09: only selected scene folders under ``.../Images``."""
-    nir_channel = "rgb"
-    thermal_channel = "none"
-    has_motion = False
-    has_temporal = False
-    source_tag = "offline_indoor_cvpr"
-    label_mapping_key = "indoor_cvpr"
-
-    def __init__(self, root: Path, max_files: Optional[int] = None, rng_seed: int = 42):
-        self.root = Path(root)
-        self.max_files = max_files
-        self.rng_seed = rng_seed
-
-    def iter_frames(self) -> Iterator[FrameYield]:
-        rng = random.Random(self.rng_seed)
-        pairs: list[Tuple[Path, str]] = []
-        for scene in _INDOOR_CVPR_SCENES:
-            d = self.root / scene
-            if not d.is_dir():
-                continue
-            for img_path in d.iterdir():
-                if img_path.suffix.lower() not in _IMG_EXTS:
-                    continue
-                pairs.append((img_path, scene))
-        rng.shuffle(pairs)
-        if self.max_files is not None:
-            pairs = pairs[: self.max_files]
-        for img_path, scene in pairs:
-            bgr = self._load_image(img_path)
-            if bgr is None:
-                continue
-            yield bgr, None, 0.0, scene, True
-
-
 # ── Pipeline runner ────────────────────────────────────────────────────────────
 
 DATASET_SOURCES = {
@@ -573,8 +566,8 @@ DATASET_SOURCES = {
     "darkface": DarkFaceSource,
     "exdark_street": ExDarkStreetSource,
     "glare_street": GlareStreetSource,
-    "indoor_cvpr": IndoorCVPRSource,
     "backlight": BacklightSource,
+    "gray_nir": GrayNIRSource,
 }
 
 
@@ -742,7 +735,7 @@ def main() -> None:
         "--max-env-samples", type=int, default=None,
         metavar="N",
         help=(
-            "For darkface | exdark_street | glare_street | indoor_cvpr | backlight: shuffle images "
+            "For darkface | exdark_street | glare_street | backlight | gray_nir: shuffle images "
             "then take at most N (default %d), then apply a random slack so counts are not round."
             % _DEFAULT_ENV_CAP
         ),

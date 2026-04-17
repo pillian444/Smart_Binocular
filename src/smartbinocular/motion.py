@@ -129,7 +129,7 @@ class JerkGate:
         return max(0.0, self._perf_old_ms_ema - self._perf_new_ms_ema)
 
     def _to_small_gray(self, nir_bgr: np.ndarray) -> np.ndarray:
-        gray = cv.cvtColor(nir_bgr, cv.COLOR_BGR2GRAY)
+        gray = nir_bgr[:, :, 1]  # green channel as NIR luminance proxy
         h, w = gray.shape[:2]
         m = max(h, w)
         if m <= self.max_side:
@@ -255,7 +255,7 @@ class DisplayShakeReducerLite:
             return frame_bgr
         if jerk_active or soft_motion_active:
             self._prev_bgr = frame_bgr.copy()
-            g = cv.cvtColor(frame_bgr, cv.COLOR_BGR2GRAY)
+            g = frame_bgr[:, :, 1]  # green channel as NIR luminance proxy
             h, w = g.shape[:2]
             scale = min(self.small_max_side / max(w, h), 1.0)
             self._prev_gray_small = cv.resize(g, (int(w * scale), int(h * scale)), interpolation=cv.INTER_AREA).astype(np.float32)
@@ -272,8 +272,8 @@ class DisplayShakeReducerLite:
                 return frame_bgr
             a0 = self.blend_current_weight
             if self.adaptive_blend:
-                g0 = cv.cvtColor(self._prev_bgr, cv.COLOR_BGR2GRAY)
-                g1 = cv.cvtColor(frame_bgr, cv.COLOR_BGR2GRAY)
+                g0 = self._prev_bgr[:, :, 1]  # green channel as NIR luminance proxy
+                g1 = frame_bgr[:, :, 1]
                 md = float(np.mean(cv.absdiff(g1, g0)))
                 a = float(np.clip(a0 + 0.14 * math.tanh(md / 4.0) - 0.07, 0.36, 0.9))
             else:
@@ -282,7 +282,7 @@ class DisplayShakeReducerLite:
             self._prev_bgr = out.copy()
             return out
 
-        g = cv.cvtColor(frame_bgr, cv.COLOR_BGR2GRAY)
+        g = frame_bgr[:, :, 1]  # green channel as NIR luminance proxy
         scale = min(self.small_max_side / max(w, h), 1.0)
         sw, sh = int(w * scale), int(h * scale)
         small = cv.resize(g, (sw, sh), interpolation=cv.INTER_AREA).astype(np.float32)
@@ -374,10 +374,7 @@ class SparseOpticalFlowMotion:
         self.motion_jerk = 0.0
 
     def _to_gray(self, nir_bgr: np.ndarray) -> np.ndarray:
-        return cv.cvtColor(
-            cv.resize(nir_bgr, self.small_size, interpolation=cv.INTER_AREA),
-            cv.COLOR_BGR2GRAY,
-        )
+        return cv.resize(nir_bgr, self.small_size, interpolation=cv.INTER_AREA)[:, :, 1]
 
     def update(
         self,

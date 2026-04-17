@@ -1,7 +1,7 @@
 # Phase 2 — Soft gate & technical debt (pre–Phase 3)
 
 **Recorded:** 2026-04-09  
-**Purpose:** Ghi nhận baseline vận hành tối thiểu trên Raspberry Pi để **chấp nhận tạm** việc chuyển sang **Phase 3** (logging & data collection trong `ML_HYBRID_SYSTEM_PLAN.md`), thay cho exit criteria Phase 2 đầy đủ trong plan.
+**Purpose:** Ghi nhận baseline vận hành tối thiểu trên Raspberry Pi để **chấp nhận tạm** việc chuyển sang **Phase 3** (logging & data collection trong [`ML_HYBRID_SYSTEM_PLAN.md`](ML_HYBRID_SYSTEM_PLAN.md) cùng thư mục), thay cho exit criteria Phase 2 đầy đủ trong plan.
 
 ---
 
@@ -18,8 +18,8 @@
 
 ## 2. Soft gate — định nghĩa đã thống nhất
 
-- **Soft gate Phase 2** = pipeline **ổn định đủ** để bắt đầu Phase 3 (MLLogger, 22-feature JSONL, tools label/check), với giả định: regression hiệu năng sẽ được theo dõi khi bật logging.
-- **Không** thay thế **exit criteria Phase 2 đầy đủ** trong `ML_HYBRID_SYSTEM_PLAN.md` §7 (soak 30 min, RSS, CPU ≤75%, `logs/performance/`, cProfile, v.v.) nếu sau này cần báo cáo formal hoặc so sánh ML trước/sau một cách cứng.
+- **Soft gate Phase 2** = pipeline **ổn định đủ** để bắt đầu Phase 3 (MLLogger, 23-feature JSONL, tools label/check), với giả định: regression hiệu năng sẽ được theo dõi khi bật logging.
+- **Không** thay thế **exit criteria Phase 2 đầy đủ** trong [`ML_HYBRID_SYSTEM_PLAN.md`](ML_HYBRID_SYSTEM_PLAN.md) §7 (soak 30 min, RSS, CPU ≤75%, `logs/performance/`, cProfile, v.v.) nếu sau này cần báo cáo formal hoặc so sánh ML trước/sau một cách cứng.
 
 ---
 
@@ -49,5 +49,5 @@ Theo plan Phase 2 và rà soát repo:
 
 ## 5. Liên kết
 
-- `docs/ML_HYBRID_SYSTEM_PLAN.md` — Phase 2 (§7), Phase 3 (logging).
+- [`ML_HYBRID_SYSTEM_PLAN.md`](ML_HYBRID_SYSTEM_PLAN.md) — Phase 2 (§7), Phase 3 (logging).
 - `CLAUDE.md` — layout module, hook ML tương lai.

@@ -324,6 +324,22 @@ class ThermalProcessor:
         if thermal_3dnr_alpha is not None:
             self.temporal.alpha = float(np.clip(float(thermal_3dnr_alpha), 0.35, 0.85))
 
+    def update_runtime_params(self, opt_cfg: Dict[str, Any]) -> None:
+        """Update bilateral filter params from opt_cfg_runtime on preset-stable change.
+
+        Called at most once per stable-preset transition (not per frame). Safe to call
+        when keys are absent — uses .get() pattern so missing keys leave values unchanged.
+        """
+        if "thermal_bilateral_d" in opt_cfg:
+            d = int(opt_cfg["thermal_bilateral_d"])
+            if d % 2 == 0:
+                d += 1
+            self.bilateral_d = max(1, d)
+        if "thermal_bilateral_sigma_color" in opt_cfg:
+            self.bilateral_sigma_color = float(opt_cfg["thermal_bilateral_sigma_color"])
+        if "thermal_bilateral_sigma_space" in opt_cfg:
+            self.bilateral_sigma_space = float(opt_cfg["thermal_bilateral_sigma_space"])
+
     @property
     def is_ready(self) -> bool:
         return self.bg.is_ready

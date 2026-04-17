@@ -1,6 +1,6 @@
 """feature_schema.py — Feature sets, FeatureRecord dataclass, and ENV class taxonomy.
 
-CONSTRAINTS enforced here (from OFFLINE_ML_PLAN.md):
+CONSTRAINTS enforced here (from legacy/OFFLINE_ML_PLAN.md):
   C7  — No temporal feature simulation from still images.
         Temporal features are None unless has_temporal=True is asserted by the caller.
   C8  — No zero-imputation for missing optional features.
@@ -29,8 +29,8 @@ ENV_CLASSES: List[str] = [
     "rain",          # Rain; wet surfaces, drops on lens
     "glare",         # Direct light source (headlights, direct sun) — field-collect only
     "backlight",     # Subject against bright background — field-collect only
-    "indoor",        # Indoor, artificial lighting — field-collect only
     "transition",    # Dawn or dusk
+    "nir_night",     # Dark scene, IMX290 NIR-dominant mono (active NIR / extended spectral response)
 ]
 
 ENV_CLASS_TO_INT: Dict[str, int] = {cls: idx + 1 for idx, cls in enumerate(ENV_CLASSES)}
@@ -51,11 +51,14 @@ FEATURE_SET_CORE: List[str] = [
     "nir_glare_score",       # 5  fraction of pixels > 240 (saturation proxy)
     "nir_sharpness",         # 6  Laplacian variance (focus proxy)
     "nir_dark_fraction",     # 7  fraction of pixels < 30 (darkness proxy)
+    "nir_saturation_mean",   # 8  mean HSV S-channel on small BGR [0,255]
     # Temporal context
-    "hour_of_day_sin",       # 20 sin(2π·hour/24) — cyclic time encoding
-    "hour_of_day_cos",       # 21 cos(2π·hour/24)
-    "prev_env_class",        # 22 int 0=unknown; ENV_CLASS_TO_INT[cls] otherwise
-]  # 10 features — mandatory; FeatureRecord raises if any is None
+    "hour_of_day_sin",       # 9  sin(2π·hour/24) — cyclic time encoding
+    "hour_of_day_cos",       # 10 cos(2π·hour/24)
+    "prev_env_class",        # 11 int 0=unknown; ENV_CLASS_TO_INT[cls] otherwise
+    # Blue-channel mean EMA (DISTINCT from main.py's nir_b_ema brightness EMA)
+    "nir_blue_mean_ema",     # 12 EMA of B-channel mean of nir_small_bgr — nir_night discriminator
+]  # 12 features — mandatory; FeatureRecord raises if any is None
 
 FEATURE_SET_THERMAL: List[str] = [
     # Thermal enhancement — only when thermal_channel = "lwir" (MI48 or KAIST).
@@ -91,25 +94,25 @@ FEATURE_SET_RUNTIME_ONLY: List[str] = [
 # ── Composite feature sets (used in TRAINING_MODES) ───────────────────────────
 
 FEATURE_SET_OPTICAL_ONLY: List[str] = list(FEATURE_SET_CORE)
-# 10 features. Source: any RGB/NIR image, with or without thermal.
+# 12 features. Source: any RGB/NIR image, with or without thermal.
 # → PRIMARY PRODUCTION model. Works on ALL hardware configs.
 
 FEATURE_SET_OPTICAL_THERMAL: List[str] = list(FEATURE_SET_CORE + FEATURE_SET_THERMAL)
-# 16 features. Source: NIR+LWIR (RPi field sessions) or rgb+lwir (KAIST ablation).
+# 17 features. Source: NIR+LWIR (RPi field sessions) or rgb+lwir (KAIST ablation).
 # → ENHANCEMENT: only when MI48 available; must gracefully degrade to optical_only.
 
 FEATURE_SET_OPTICAL_MOTION: List[str] = list(
     FEATURE_SET_CORE + FEATURE_SET_MOTION + FEATURE_SET_TEMPORAL
 )
-# 14 features. Source: video sequences only.
+# 15 features. Source: video sequences only.
 
 FEATURE_SET_FULL_OFFLINE: List[str] = list(
     FEATURE_SET_CORE + FEATURE_SET_THERMAL + FEATURE_SET_MOTION + FEATURE_SET_TEMPORAL
 )
-# 20 features. Source: thermal video sequences (KAIST) or RPi field sessions.
+# 21 features. Source: thermal video sequences (KAIST) or RPi field sessions.
 
 FEATURE_SET_RUNTIME_FULL: List[str] = list(FEATURE_SET_FULL_OFFLINE + FEATURE_SET_RUNTIME_ONLY)
-# 22 features. RPi live inference only — includes skew_ms and fusion_alpha.
+# 23 features. RPi live inference only — includes skew_ms and fusion_alpha.
 
 # All known feature names for validation
 _ALL_FEATURE_NAMES: frozenset = frozenset(FEATURE_SET_RUNTIME_FULL)
@@ -135,9 +138,12 @@ class FeatureRecord:
     nir_glare_score: float
     nir_sharpness: float
     nir_dark_fraction: float
+    nir_saturation_mean: float
     hour_of_day_sin: float
     hour_of_day_cos: float
     prev_env_class: int                       # 0 = unknown
+    # EMA of B-channel mean of nir_small_bgr; DISTINCT from main.py's nir_b_ema brightness EMA
+    nir_blue_mean_ema: float = 0.0            # seeded to 0.0 on first frame; never None
 
     # ── THERMAL OPTIONAL — None when thermal_channel = "none" ────────────────
     thm_mean: Optional[float] = None

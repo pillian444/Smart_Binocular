@@ -5,7 +5,7 @@ Real-time NIR + thermal fusion pipeline for a Raspberry Pi–based smart binocul
 | Topic | Where |
 | --- | --- |
 | **Repository layout** | [docs/README.md](docs/README.md), [data/README.md](data/README.md), [src/README.md](src/README.md) |
-| **Offline ML** (datasets → JSONL → train) | [tools/README.md](tools/README.md), [models/README.md](models/README.md), `docs/DATASET_LOCAL_STATUS.md`, `docs/OFFLINE_ML_PLAN.md` |
+| **Offline ML** (datasets → JSONL → train) | [tools/README.md](tools/README.md), [models/README.md](models/README.md), `docs/DATASET_LOCAL_STATUS.md`; plan & constraint C1–C10 (archive): [`legacy/OFFLINE_ML_PLAN.md`](legacy/OFFLINE_ML_PLAN.md) |
 | **Agent / constraint context** | `CLAUDE.md` (optional local file; listed in `.gitignore` — không bắt buộc có trên remote) |
 
 ## Hardware Requirements
@@ -31,7 +31,7 @@ pip install gpiozero smbus spidev
 python -m smartbinocular
 ```
 
-The active codebase is in `src/smartbinocular/`. The original monolith is archived at `legacy/fusion_live_optimized.py` — do not import it.
+The active codebase is in `src/smartbinocular/`. The original monolith is archived at `legacy/fusion_live_optimized.py` — do not import it. Older ML/plan docs and research v1–v3 live under `legacy/` — see [`legacy/README.md`](legacy/README.md).
 
 ## Offline ML (Mac/Linux, not on RPi frame loop)
 
@@ -41,8 +41,31 @@ Prepare ENV classifier data and train a baseline Random Forest:
 pip install -e ".[ml-tools]"
 # 1) Feature JSONL per dataset — see tools/README.md (offline_pipeline, --by-label-dir)
 # 2) Stratified train/test — tools/split_stratified_jsonl.py
-# 3) Train — models/train_classifier.py → models/baseline/rf_optical_only.joblib
+# 3) Train (--dataset flag; run separately from eval):
+python models/train_classifier.py \
+    --mode optical_only \
+    --dataset data/training/merged_logs_ml.jsonl \
+    --output models/production/env_classifier.joblib
+# 4) Evaluate on disjoint held-out file (separate run, no --dataset needed):
+python models/train_classifier.py \
+    --mode optical_only \
+    --evaluate-model models/production/env_classifier.joblib \
+    --test-dataset data/training/from_logs_test.jsonl
 ```
+
+**Feature set version:** `FEATURE_SET_OPTICAL_ONLY` = **12 optical features** (feature #12:
+`nir_blue_mean_ema` — B-channel mean EMA of `nir_small_bgr`; distinct from `main.py`'s
+brightness `nir_b_ema`). Existing 11-feature bundles are rejected at load time (safe degrade
+to rule-based). Regenerate JSONL via `tools/offline_pipeline.py` before retraining.
+
+**ML routing (v4 backlog):** `MLInferenceThread` applies per-class posterior EMA
+(`MLPosteriorEMA`, general α=0.55, asymmetric glare α) to stabilize top-1/top-2 before
+posting to `MLSharedResult`. `compose_env_from_ml_top2` implements the illumination-primary
++ weather-hint-overlay policy (10-rule compositor): when night or `normal_day` is top-1,
+`env_class` stays with illumination; interference (fog/rain/glare) appears only as a small
+`apply_secondary_hint` overlay — never replaces env_class.
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and
+[`docs/research_report_20260415_env_policy_branching_optical_v4.md`](docs/research_report_20260415_env_policy_branching_optical_v4.md).
 
 Details: [`tools/README.md`](tools/README.md).
 

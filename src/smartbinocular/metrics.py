@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
-_METRICS_SCHEMA_VERSION = "1.2-opt"
+_METRICS_SCHEMA_VERSION = "1.3-opt"
 
 # Public aliases
 SCHEMA_VERSION = _METRICS_SCHEMA_VERSION
@@ -109,7 +109,6 @@ class ThesisRunMetrics:
     jerk_frames: int = 0
     glare_nir_frames: int = 0
     glare_th_frames: int = 0
-    night_mode_frames: int = 0
     thermal_not_ready_frames: int = 0
     stream_skew_ms_samples: deque = field(default_factory=lambda: deque(maxlen=1200))
     skew_quality_counts: Dict[str, int] = field(default_factory=lambda: {"GOOD": 0, "DEGRADED": 0, "BAD": 0})
@@ -121,7 +120,6 @@ class ThesisRunMetrics:
         fps: float,
         nir_brightness: Optional[float] = None,
         nir_use_raw_auto: Optional[bool] = None,
-        is_night_mode: bool = False,
         jerk_active: bool = False,
         glare_nir: bool = False,
         glare_th: bool = False,
@@ -134,8 +132,6 @@ class ThesisRunMetrics:
         self.fps_samples.append(float(fps))
         if nir_brightness is not None:
             self.nir_brightness_samples.append(float(nir_brightness))
-        if is_night_mode and mode in ("imx", "fusion"):
-            self.night_mode_frames += 1
         if jerk_active:
             self.jerk_frames += 1
         if glare_nir:
@@ -161,7 +157,6 @@ class ThesisRunMetrics:
         nir_b_ema: Optional[float] = None,
         nir_use_raw_auto: Optional[bool] = None,
         show_raw_toggle: bool = False,
-        is_night_mode: bool = False,
         jerk_active: bool = False,
         glare_nir: bool = False,
         glare_th: bool = False,
@@ -188,7 +183,6 @@ class ThesisRunMetrics:
             "nir_brightness_ema": None if nir_b_ema is None else round(float(nir_b_ema), 4),
             "nir_use_raw_auto": nir_use_raw_auto,
             "show_raw_manual": bool(show_raw_toggle),
-            "nir_night_mode": bool(is_night_mode),
             "d2_jerk_active": bool(jerk_active),
             "glare_nir_hud": bool(glare_nir),
             "glare_thermal_hud": bool(glare_th),
@@ -240,7 +234,6 @@ class ThesisRunMetrics:
             "rate_jerk_frames": round(self.jerk_frames / n, 5),
             "rate_glare_nir_frames": round(self.glare_nir_frames / n, 5),
             "rate_glare_thermal_frames": round(self.glare_th_frames / n, 5),
-            "rate_nir_night_mode_frames": round(self.night_mode_frames / n, 5),
             "thermal_warmup_frames_observed": self.thermal_not_ready_frames,
             "nir_thermal_stream_skew_ms_mean": round(_metrics_mean(skew_list), 4) if skew_list else None,
             "nir_thermal_stream_skew_ms_std": round(_metrics_std_sample(skew_list), 4) if len(skew_list) > 1 else None,

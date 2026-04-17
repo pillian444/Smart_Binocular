@@ -9,7 +9,7 @@
 #
 # RULE: Only datasets WITHOUT original ENV labels use weak_heuristic.
 # Datasets with original labels (image2weather, weather_time, mwd, weather11)
-# use label_source = "dataset_original" (Constraint C9 from OFFLINE_ML_PLAN.md).
+# use label_source = "dataset_original" (Constraint C9 from legacy/OFFLINE_ML_PLAN.md).
 
 # ── Image2Weather ─────────────────────────────────────────────────────────────
 # Layout: data/weather/image2weather/{ClassName}/*.jpg
@@ -147,6 +147,20 @@ backlight:
     env: backlight
     confidence: 0.78
 
+# ── Gray / IMX290 NIR-dominant night (field-collected mono) ───────────────────
+# Layout: data/weather/gray/**/*.{jpg,png,...} — synthetic key "all"
+# Dedicated ENV class `nir_night` for RF. If accuracy vs night_clear/normal_night is poor,
+# consider simple heuristics (computed offline on nir_gray, same as CORE features):
+#   - nir_night vs night_clear: higher nir_mean_brightness + nir_p95 when flood lit; lower nir_dark_fraction.
+#   - nir_night vs normal_night: often lower entropy (narrower histogram) or higher glare_score hotspots.
+#   - nir_night vs glare: glare_score / nir_p95 very high; use nir_glare_score threshold.
+#   - nir_night vs fog: nir_std and Laplacian sharpness often differ (fog → lower contrast).
+# Combine as score = w1*nir_dark_fraction + w2*nir_entropy + w3*nir_glare_score (fit weights on errors).
+gray_nir:
+  all:
+    env: nir_night
+    confidence: 0.80
+
 # ── ExDark street subset (Boat, Bus, Car, Motorbike → normal_night) ──────────
 # Layout: data/weather/ExDark/{Boat,Bus,Car,Motorbike}/...
 # Parser lowercases folder name for mapping keys below.
@@ -169,27 +183,6 @@ glare_street:
   glare:
     env: glare
     confidence: 0.78
-
-# ── Indoor CVPR09 — only selected scenes under .../Images/ (see offline_pipeline)
-indoor_cvpr:
-  bar:
-    env: indoor
-    confidence: 0.77
-  bedroom:
-    env: indoor
-    confidence: 0.77
-  kitchen:
-    env: indoor
-    confidence: 0.77
-  classroom:
-    env: indoor
-    confidence: 0.77
-  mall:
-    env: indoor
-    confidence: 0.77
-  office:
-    env: indoor
-    confidence: 0.77
 
 # ── LLVIP NIR (Optional — heuristic only) ────────────────────────────────────
 # No ENV labels in dataset; ALL images are outdoor night NIR scenes.

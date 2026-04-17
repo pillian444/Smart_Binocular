@@ -7,7 +7,7 @@
 ---
 
 > **Phase 3 restructured** — Tasks 3.6/3.7/3.9 replaced by dataset-first offline pipeline.
-> See **`docs/OFFLINE_ML_PLAN.md` v3.0** for the full optical-first ML architecture,
+> See **`OFFLINE_ML_PLAN.md`** (this directory) v3.0 for the full optical-first ML architecture,
 > feature schema, dataset pipeline, training strategy, and implementation plan.
 
 ---
@@ -257,7 +257,7 @@ Extract ~22 scalar features from each frame (see Section 5 for full feature list
 The classifier outputs one of 8 macro-ENV classes (night/fog/glare/backlight/normal_day/normal_night/rain_sim/transition). This replaces/supplements the rule-based ENV_PRESETS controller.
 
 **Inference cost on RPi4:**  
-`sklearn` RandomForestClassifier (100 trees, 22 features) → ~0.8ms per call. Entirely feasible in-thread or background.
+`sklearn` RandomForestClassifier (100 trees, 23 features) → ~0.8ms per call. Entirely feasible in-thread or background.
 
 **Where it fits:** New `ml_classifier.py` module, called from `env_presets.py` `EnvPresetController.tick()`.  
 **Cost:** Low (inference), Medium (data collection + training)  
@@ -376,14 +376,14 @@ Current: mode switch on keypress takes effect next frame. Proposed: add a `pendi
 │                                                         │
 │  Every 30 frames (~1s):                                 │
 │    1. Read FrameCache snapshot                          │
-│    2. Extract 22 features                               │
+│    2. Extract 23 features                               │
 │    3. RandomForest.predict() → ENV class + confidence   │
 │    4. Write to shared MLState (atomic)                  │
 │    5. Log feature vector to JSONL                       │
 └─────────────────────────────────────────────────────────┘
 ```
 
-### 5.2 Feature Vector (22 features)
+### 5.2 Feature Vector (23 features)
 
 All features are scalar, computed in <1ms total from `FrameCache`.
 
@@ -396,21 +396,22 @@ All features are scalar, computed in <1ms total from `FrameCache`.
 | 5 | `nir_glare_score` | NIR p95 > threshold | 0–1 normalized |
 | 6 | `nir_sharpness` | Variance of Laplacian, 160×120 | R10 |
 | 7 | `nir_dark_fraction` | Fraction pixels < 20 | Night indicator |
-| 8 | `thm_mean` | Thermal 80×62 | Mean scene temperature |
-| 9 | `thm_std` | Thermal 80×62 | Thermal texture |
-| 10 | `thm_max` | Thermal 80×62 | Hot spot |
-| 11 | `thm_p95_p05_delta` | Thermal dynamic range | Scene contrast |
-| 12 | `thm_fg_fraction` | Kalman fg_mask area | Object presence |
-| 13 | `thm_anomaly_score` | R7 MAD score | E1 signal |
-| 14 | `motion_magnitude` | LK flow or JerkGate | R4 |
-| 15 | `motion_jerk` | Delta of motion_magnitude | Camera shake |
-| 16 | `skew_ms` | NIR/thermal timestamp delta | S6 signal |
-| 17 | `fusion_alpha` | Current blend alpha | User state |
-| 18 | `nir_brightness_delta_10f` | Mean change over 10 frames | Temporal trend |
-| 19 | `thm_mean_delta_10f` | Thermal mean change over 10 frames | Temporal trend |
-| 20 | `hour_of_day_sin` | sin(2π × hour/24) | Cyclic time encoding |
-| 21 | `hour_of_day_cos` | cos(2π × hour/24) | Cyclic time encoding |
-| 22 | `prev_env_class` | Last committed ENV | Transition regularization |
+| 8 | `nir_saturation_mean` | HSV S on small BGR | Colorfulness vs near-gray |
+| 9 | `thm_mean` | Thermal 80×62 | Mean scene temperature |
+| 10 | `thm_std` | Thermal 80×62 | Thermal texture |
+| 11 | `thm_max` | Thermal 80×62 | Hot spot |
+| 12 | `thm_p95_p05_delta` | Thermal dynamic range | Scene contrast |
+| 13 | `thm_fg_fraction` | Kalman fg_mask area | Object presence |
+| 14 | `thm_anomaly_score` | R7 MAD score | E1 signal |
+| 15 | `motion_magnitude` | LK flow or JerkGate | R4 |
+| 16 | `motion_jerk` | Delta of motion_magnitude | Camera shake |
+| 17 | `skew_ms` | NIR/thermal timestamp delta | S6 signal |
+| 18 | `fusion_alpha` | Current blend alpha | User state |
+| 19 | `nir_brightness_delta_10f` | Mean change over 10 frames | Temporal trend |
+| 20 | `thm_mean_delta_10f` | Thermal mean change over 10 frames | Temporal trend |
+| 21 | `hour_of_day_sin` | sin(2π × hour/24) | Cyclic time encoding |
+| 22 | `hour_of_day_cos` | cos(2π × hour/24) | Cyclic time encoding |
+| 23 | `prev_env_class` | Last committed ENV | Transition regularization |
 
 ### 5.3 ML Model Specification
 
@@ -420,7 +421,7 @@ n_estimators:  100
 max_depth:     8
 min_samples_leaf: 5
 class_weight:  balanced
-Features:      22 scalar floats
+Features:      23 scalar floats
 Output:        8-class ENV (night/fog/glare/backlight/day/night_clear/rain/transition)
                + class probability vector (for confidence threshold)
 Inference:     ~0.8ms on RPi4 (sklearn, single sample)
@@ -489,7 +490,7 @@ class MLLogger:
         self._file.flush()  # call every 60s
 ```
 
-Log every 5 frames. Each entry = full 22-feature vector + optional label + timestamp.
+Log every 5 frames. Each entry = full 23-feature vector + optional label + timestamp.
 
 **Output:** `logs/ml/features_YYYYMMDD_HHMMSS.jsonl`
 
@@ -833,7 +834,7 @@ class MLEnvClassifier:
 | Task | File | Description | Env |
 | --- | --- | --- | --- |
 | 3.1 | `utils.py` | Implement `MLLogger` (async JSONL writer) | **[LOCAL]** |
-| 3.2 | `main.py` | Wire `MLLogger.log()` every 5 frames with all 22 features | **[HYBRID]** |
+| 3.2 | `main.py` | Wire `MLLogger.log()` every 5 frames with all 23 features | **[HYBRID]** |
 | 3.3 | `tools/` | Create `tools/label_session.py` replay labeling script | **[LOCAL]** |
 | 3.4 | `tools/` | Create `tools/check_features.py` (distribution plots, variance check) | **[LOCAL]** |
 | 3.5 | `config.py` | Add `ML_LOG_ENABLED`, `ML_LOG_DIR`, `ML_LOG_INTERVAL` config keys | **[LOCAL]** |
@@ -1092,7 +1093,7 @@ logs/
 | `logs/runtime/session_<ts>.log` | Start/stop, mode changes, ENV transitions | Plaintext | `main.py` |
 | `logs/performance/perf_<ts>.jsonl` | fps, frame_time_ms, cpu_percent, memory_mb | JSONL | `metrics.py` |
 | `logs/debug/errors_<ts>.log` | Exceptions, stack traces | Plaintext | global exception hook |
-| `logs/ml/features_<ts>.jsonl` | 22-feature vector + optional label + timestamp | JSONL | `MLLogger` (Phase 3+) |
+| `logs/ml/features_<ts>.jsonl` | 23-feature vector + optional label + timestamp | JSONL | `MLLogger` (Phase 3+) |
 
 **Performance log sample record:**
 ```json

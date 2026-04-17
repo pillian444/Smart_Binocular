@@ -3,7 +3,7 @@
 
 ⚠️ BASELINE OUTPUT — Models saved to models/baseline/ are NOT production-ready.
    Deploy only after Phase 3C RPi validation (accuracy ≥ 0.75 on-device).
-   See OFFLINE_ML_PLAN.md Constraint [C6] and Section 7.3.
+   See legacy/OFFLINE_ML_PLAN.md Constraint [C6] and Section 7.3.
 
 Usage:
     # Train optical_only baseline (PRIMARY model)
@@ -59,7 +59,7 @@ from smartbinocular.feature_schema import (
 TRAINING_MODES: Dict[str, Dict[str, Any]] = {
     "optical_only": {
         # ── PRIMARY PRODUCTION MODE ──────────────────────────────────────────
-        "feature_set": FEATURE_SET_OPTICAL_ONLY,          # 10 features
+        "feature_set": FEATURE_SET_OPTICAL_ONLY,          # 12 features
         "allowed_nir_channels": ["nir", "rgb"],           # both OK
         "allowed_thermal_channels": ["none", "lwir"],     # thermal not required
         "requires_thermal": False,
@@ -76,7 +76,7 @@ TRAINING_MODES: Dict[str, Dict[str, Any]] = {
     },
     "with_thermal": {
         # ── OPTIONAL ENHANCEMENT ─────────────────────────────────────────────
-        "feature_set": FEATURE_SET_OPTICAL_THERMAL,       # 16 features
+        "feature_set": FEATURE_SET_OPTICAL_THERMAL,       # 17 features
         "allowed_nir_channels": ["nir"],                  # RPi NIR only
         "allowed_thermal_channels": ["lwir"],
         "requires_thermal": True,
@@ -130,6 +130,12 @@ def load_dataset(
     from smartbinocular.feature_schema import ENV_CLASS_TO_INT
 
     feature_set: List[str] = mode_cfg["feature_set"]
+    if mode_cfg is TRAINING_MODES.get("optical_only") or feature_set is FEATURE_SET_OPTICAL_ONLY:
+        assert len(feature_set) == 12, (
+            f"optical_only feature_set must have 12 features (got {len(feature_set)}). "
+            "Regenerate training JSONL via tools/offline_pipeline.py after the "
+            "nir_blue_mean_ema (feature #12) schema bump."
+        )
     allowed_nir = set(mode_cfg["allowed_nir_channels"])
     allowed_thm = set(mode_cfg["allowed_thermal_channels"])
 
@@ -261,10 +267,13 @@ def evaluate_saved_model(
     max_samples: Optional[int],
     random_state: int,
     show_confusion: bool,
+    held_out_file_only: bool = False,
 ) -> None:
     """Run held-out metrics on a frozen joblib bundle (RF + scalers).
 
     If ``max_samples`` is set, stratified-subsample the loaded matrix first, then split.
+
+    If ``held_out_file_only``, use all loaded rows as the test set (no internal split).
     """
     from sklearn.metrics import balanced_accuracy_score  # type: ignore
     from sklearn.metrics import classification_report, confusion_matrix  # type: ignore
@@ -286,17 +295,22 @@ def evaluate_saved_model(
         )
         print(f"  Subsampled stratified: {n0} → {len(X)} rows (--eval-max-samples).")
 
-    if len(X) < 4:
-        raise ValueError("Not enough rows after subsampling for a train/test split.")
+    if len(X) < 1:
+        raise ValueError("Not enough rows after subsampling for evaluation.")
 
-    X_tr, X_te, y_tr, y_te, g_tr, g_te = train_test_split(
-        X,
-        y,
-        nir_groups,
-        test_size=test_size,
-        stratify=y,
-        random_state=random_state,
-    )
+    if held_out_file_only:
+        X_te, y_te, g_te = X, y, nir_groups
+    else:
+        if len(X) < 4:
+            raise ValueError("Not enough rows after subsampling for a train/test split.")
+        X_tr, X_te, y_tr, y_te, g_tr, g_te = train_test_split(
+            X,
+            y,
+            nir_groups,
+            test_size=test_size,
+            stratify=y,
+            random_state=random_state,
+        )
 
     X_te_scaled = apply_scalers(X_te, g_te, scalers, normalize_by)
     y_pred = rf.predict(X_te_scaled)
@@ -313,7 +327,10 @@ def evaluate_saved_model(
     print(f"\n{'='*60}")
     print("Held-out evaluation (frozen model)")
     print(f"{'='*60}")
-    print(f"  Test rows: {len(y_te)} (hold-out fraction={test_size:.3f} of eval pool)")
+    if held_out_file_only:
+        print(f"  Test rows: {len(y_te)} (full --test-dataset file; no internal split)")
+    else:
+        print(f"  Test rows: {len(y_te)} (hold-out fraction={test_size:.3f} of eval pool)")
     print(f"  Accuracy:           {acc:.4f}")
     print(f"  Balanced accuracy:  {bal:.4f}")
     print(f"  Mean max(P(class)): {conf:.4f}  (proxy for avg. prediction confidence)")
@@ -426,8 +443,17 @@ def save_model(
 ) -> None:
     """Save model, scalers, and metadata as a joblib bundle."""
     import joblib  # type: ignore
+    import sklearn  # type: ignore
+
+    from smartbinocular.feature_schema import ENV_INT_TO_CLASS
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Build inverse label mapping for only the classes the model was trained on
+    class_int_to_label: Dict[int, str] = {
+        int(c): ENV_INT_TO_CLASS.get(int(c), f"unknown_{c}")
+        for c in clf.classes_
+    }
 
     bundle = {
         "rf": clf,
@@ -439,11 +465,15 @@ def save_model(
         "deploy_ready": mode_cfg["deploy_ready"],
         "graceful_degrade_to": mode_cfg["graceful_degrade_to"],
         "env_classes": ENV_CLASSES,
+        "class_int_to_label": class_int_to_label,
         "metrics": metrics,
         "notes": mode_cfg["notes"],
         # Flag: models from offline pipeline are BASELINE, not production
         "is_baseline": True,
         "requires_rpi_validation": not mode_cfg["deploy_ready"] or True,
+        # Version metadata for compatibility checks at load time
+        "sklearn_version": sklearn.__version__,
+        "numpy_version": np.__version__,
     }
     joblib.dump(bundle, output_path)
     print(f"  Saved model bundle → {output_path}")
@@ -472,8 +502,13 @@ def main() -> None:
         help="Training mode (see TRAINING_MODES)"
     )
     parser.add_argument(
-        "--dataset", required=True, type=Path,
-        help="Input JSONL dataset file"
+        "--dataset",
+        type=Path,
+        default=None,
+        help=(
+            "Input JSONL for training (or for --evaluate-model when --test-dataset is omitted). "
+            "Not required if --evaluate-model and --test-dataset are both set."
+        ),
     )
     parser.add_argument(
         "--output", type=Path, default=None,
@@ -499,7 +534,17 @@ def main() -> None:
         "--evaluate-model", type=Path, default=None,
         help=(
             "Path to a saved .joblib bundle: load RF+scalers and run held-out metrics "
-            "on --dataset (no training)."
+            "on --dataset (no training), or on --test-dataset if set."
+        ),
+    )
+    parser.add_argument(
+        "--test-dataset",
+        type=Path,
+        default=None,
+        help=(
+            "With --evaluate-model: load examples only from this JSONL and score all rows "
+            "(true held-out test set; no random split). Omit to use --dataset with "
+            "--eval-test-size hold-out."
         ),
     )
     parser.add_argument(
@@ -526,6 +571,8 @@ def main() -> None:
         help="Skip printing the confusion matrix.",
     )
     args = parser.parse_args()
+    if args.dataset is None and not (args.evaluate_model is not None and args.test_dataset is not None):
+        parser.error("--dataset is required unless both --evaluate-model and --test-dataset are set")
 
     mode_cfg = TRAINING_MODES[args.mode]
     print(f"\n{'='*60}")
@@ -546,21 +593,22 @@ def main() -> None:
             require_sources = preferred
             print(f"Auto-filtering to label_sources: {require_sources}")
 
-    print(f"Loading dataset: {args.dataset}")
-    X, y, nir_groups = load_dataset(args.dataset, mode_cfg, require_sources)
-
-    # Class distribution
     from smartbinocular.feature_schema import ENV_INT_TO_CLASS
-    by_class: Dict[int, int] = defaultdict(int)
-    for yi in y:
-        by_class[yi] += 1
-    print("\nClass distribution:")
-    for cls_int, cnt in sorted(by_class.items()):
-        cls_name = ENV_INT_TO_CLASS.get(cls_int, f"unknown({cls_int})")
-        print(f"  {cls_name:20s}: {cnt}")
 
     if args.evaluate_model is not None:
         import joblib  # type: ignore
+
+        eval_path = args.test_dataset if args.test_dataset is not None else args.dataset
+        print(f"Loading dataset for evaluation: {eval_path}")
+        X, y, nir_groups = load_dataset(eval_path, mode_cfg, require_sources)
+
+        by_class: Dict[int, int] = defaultdict(int)
+        for yi in y:
+            by_class[yi] += 1
+        print("\nClass distribution (eval pool):")
+        for cls_int, cnt in sorted(by_class.items()):
+            cls_name = ENV_INT_TO_CLASS.get(cls_int, f"unknown({cls_int})")
+            print(f"  {cls_name:20s}: {cnt}")
 
         print(f"\n--evaluate-model: {args.evaluate_model}")
         bundle = joblib.load(args.evaluate_model)
@@ -570,11 +618,14 @@ def main() -> None:
                 f"⚠️  Bundle training_mode={tm!r} differs from --mode={args.mode!r}. "
                 "Using CLI mode only for load_dataset filters; ensure they match the trained model."
             )
-        print(
-            "\nℹ️  If this JSONL was used to train the saved model, most rows were seen during "
-            "fitting — held-out metrics here are optimistic (sanity check), not an unbiased "
-            "generalization estimate. For that, evaluate on a separate JSONL the model never saw."
-        )
+        if args.test_dataset is None:
+            print(
+                "\nℹ️  Using --dataset with an internal hold-out split. If this JSONL overlaps "
+                "the training file, metrics can be optimistic."
+            )
+        else:
+            print("\nℹ️  Evaluating on --test-dataset only (disjoint hold-out file).")
+
         evaluate_saved_model(
             bundle,
             X,
@@ -585,9 +636,21 @@ def main() -> None:
             max_samples=args.eval_max_samples,
             random_state=int(args.eval_seed),
             show_confusion=not args.eval_no_confusion,
+            held_out_file_only=args.test_dataset is not None,
         )
         print("Done (evaluate only).")
         return
+
+    print(f"Loading dataset: {args.dataset}")
+    X, y, nir_groups = load_dataset(args.dataset, mode_cfg, require_sources)
+
+    by_class = defaultdict(int)
+    for yi in y:
+        by_class[yi] += 1
+    print("\nClass distribution:")
+    for cls_int, cnt in sorted(by_class.items()):
+        cls_name = ENV_INT_TO_CLASS.get(cls_int, f"unknown({cls_int})")
+        print(f"  {cls_name:20s}: {cnt}")
 
     print(f"\nTraining with {len(X)} records, {X.shape[1]} features, {args.cv_folds}-fold CV...\n")
 

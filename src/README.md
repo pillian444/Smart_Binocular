@@ -4,3 +4,5 @@
 - Entry: `python -m smartbinocular` hoặc console script `smartbinocular`.
 
 Tổng quan module: [`README.md`](../README.md) (root) — mục *Module Structure* và *Data Flow*.
+
+Lịch sử plan BGR / indoor / saturation (archive): [`legacy/PLAN_INDOOR_BGR_SATURATION_TRACE.md`](../legacy/PLAN_INDOOR_BGR_SATURATION_TRACE.md).

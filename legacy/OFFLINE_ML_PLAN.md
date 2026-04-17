@@ -376,11 +376,12 @@ FEATURE_SET_CORE = [
     "nir_glare_score",           # 5
     "nir_sharpness",             # 6
     "nir_dark_fraction",         # 7
+    "nir_saturation_mean",       # 8  mean HSV S trên BGR nhỏ [0,255]
     # Context
-    "hour_of_day_sin",           # 20
-    "hour_of_day_cos",           # 21
-    "prev_env_class",            # 22
-]  # 10 features — bắt buộc, không bao giờ None
+    "hour_of_day_sin",           # 9
+    "hour_of_day_cos",           # 10
+    "prev_env_class",            # 11
+]  # 11 features — bắt buộc, không bao giờ None
 
 FEATURE_SET_THERMAL = [
     # Thermal enhancement — chỉ khi MI48 available (OPTIONAL)
@@ -413,24 +414,24 @@ FEATURE_SET_RUNTIME_ONLY = [
 # ── Composite sets (dùng trong training) ──────────────────────────────────────
 
 FEATURE_SET_OPTICAL_ONLY = FEATURE_SET_CORE
-# 10 features. Nguồn: mọi RGB/NIR image.
+# 11 features. Nguồn: mọi RGB/NIR image.
 # → PRODUCTION PRIMARY: chạy trên mọi hardware config.
 
 FEATURE_SET_OPTICAL_THERMAL = FEATURE_SET_CORE + FEATURE_SET_THERMAL
-# 16 features. Nguồn: RPi NIR+LWIR, hoặc KAIST (rgb+lwir, không lý tưởng).
+# 17 features. Nguồn: RPi NIR+LWIR, hoặc KAIST (rgb+lwir, không lý tưởng).
 # → PRODUCTION ENHANCEMENT: chỉ khi MI48 available; falls back về OPTICAL_ONLY.
 
 FEATURE_SET_OPTICAL_MOTION = FEATURE_SET_CORE + FEATURE_SET_MOTION + FEATURE_SET_TEMPORAL
-# 14 features. Nguồn: video sequences.
+# 15 features. Nguồn: video sequences.
 
 FEATURE_SET_FULL_OFFLINE = (
     FEATURE_SET_CORE + FEATURE_SET_THERMAL +
     FEATURE_SET_MOTION + FEATURE_SET_TEMPORAL
 )
-# 20 features. Nguồn: thermal video sequences (KAIST) hoặc RPi.
+# 21 features. Nguồn: thermal video sequences (KAIST) hoặc RPi.
 
 FEATURE_SET_RUNTIME_FULL = FEATURE_SET_FULL_OFFLINE + FEATURE_SET_RUNTIME_ONLY
-# 22 features. RPi only.
+# 23 features. RPi only.
 ```
 
 ### 4.2 FeatureRecord Dataclass
@@ -446,6 +447,7 @@ class FeatureRecord:
     nir_glare_score: float
     nir_sharpness: float
     nir_dark_fraction: float
+    nir_saturation_mean: float
     hour_of_day_sin: float
     hour_of_day_cos: float
     prev_env_class: int                    # 0 = unknown
@@ -832,7 +834,7 @@ python tools/mix_datasets.py \
 TRAINING_MODES = {
     "optical_only": {
         # ── PRIMARY PRODUCTION MODE ──────────────────────────────────────────
-        "feature_set": FEATURE_SET_OPTICAL_ONLY,   # 10 features
+        "feature_set": FEATURE_SET_OPTICAL_ONLY,   # 11 features
         "allowed_nir_channels": ["nir", "rgb"],     # cả hai OK — normalize riêng
         "allowed_thermal_channels": ["none", "lwir"],
         "requires_thermal": False,                  # thermal KHÔNG yêu cầu
@@ -1022,7 +1024,7 @@ Lưu cùng model: {"rf": rf, "scalers": scalers, "feature_set": ..., "training_m
 | `src/smartbinocular/utils.py` | Thêm `MLLogger`: thread-safe async JSONL writer, `log(record: FeatureRecord)`, `close()` |
 | `src/smartbinocular/config.py` | Thêm: `ML_LOG_ENABLED: bool = False`, `ML_LOG_DIR: str = "logs/ml"`, `ML_LOG_INTERVAL: int = 5` |
 | `src/smartbinocular/main.py` | Wire FeatureExtractor + MLLogger. Wrapped trong `if ML_LOG_ENABLED`. Thermal features chỉ extract khi `thermal_available`. |
-| `docs/ML_HYBRID_SYSTEM_PLAN.md` | Thêm note: "Phase 3 restructured — xem `OFFLINE_ML_PLAN.md` v3.0" |
+| `legacy/ML_HYBRID_SYSTEM_PLAN.md` | Thêm note: "Phase 3 restructured — xem `OFFLINE_ML_PLAN.md` v3.0" |
 | `pyproject.toml` | Optional deps group `[ml-tools]`: scikit-learn, matplotlib, tqdm, joblib, pyyaml |
 
 ### FILES NOT TO TOUCH

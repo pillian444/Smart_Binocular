@@ -23,13 +23,15 @@ import numpy as np
 class FrameCache:
     """Precomputed frame pyramid built ONCE per frame to eliminate redundant resizes.
 
-    nir_gray is sized to max_side=128 (same as JerkGate and nir_compute_gray_cached).
+    nir_gray is max_side=128 green channel ([:,:,1]) of nir_small_bgr — NIR luminance proxy.
+    nir_small_bgr is the same resize, BGR (HSV-S / saturation features).
     nir_320 / nir_160 use pyrDown which applies Gaussian anti-aliasing before downscale.
     """
     nir_full: np.ndarray    # 640×480 BGR  (native capture)
     nir_320: np.ndarray     # 320×240 BGR  (pyrDown once)
     nir_160: np.ndarray     # 160×120 BGR  (pyrDown twice)
-    nir_gray: np.ndarray    # max_side=128 GRAY for stats / glare / jerk
+    nir_small_bgr: np.ndarray  # max_side=128 BGR (same geometry as nir_gray)
+    nir_gray: np.ndarray    # max_side=128 green channel — NIR luminance proxy
     thermal_80: np.ndarray  # 80×62 raw uint8 or float32 from sensor
     ts: float               # monotonic timestamp of frame construction
 
@@ -42,12 +44,12 @@ def build_frame_cache(
     """Build FrameCache from raw capture frames. ~0.4 ms on RPi4 at 640×480.
 
     Called once per frame immediately after capture. All downstream consumers
-    read from the cache — no further resizes or COLOR_BGR2GRAY needed.
+    read from the cache — no further resizes needed.
     """
     nir_320 = cv.pyrDown(nir_bgr)       # 640×480 → 320×240
     nir_160 = cv.pyrDown(nir_320)       # 320×240 → 160×120
 
-    # max_side=128 gray — same size produced by nir_compute_gray_cached(max_side=128)
+    # max_side=128 BGR + green-channel luminance proxy
     h, w = nir_bgr.shape[:2]
     m = max(h, w)
     if m > 128:
@@ -57,12 +59,13 @@ def build_frame_cache(
         small = cv.resize(nir_bgr, (tw, th), interpolation=cv.INTER_AREA)
     else:
         small = nir_bgr
-    nir_gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY)
+    nir_gray = small[:, :, 1]  # green channel as NIR luminance proxy; view, no copy
 
     return FrameCache(
         nir_full=nir_bgr,
         nir_320=nir_320,
         nir_160=nir_160,
+        nir_small_bgr=small,
         nir_gray=nir_gray,
         thermal_80=thermal_raw,
         ts=ts,

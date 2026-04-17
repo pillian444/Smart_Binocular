@@ -2,7 +2,7 @@
 
 | Thư mục | Mục đích | Git |
 | --- | --- | --- |
-| **`weather/`** | Ảnh / dataset Kaggle cho ML offline (`mwd`, `weather11`, `darkface`, …) | **Ignore** toàn bộ cây (xem root `.gitignore`) — tự tải và giải nén theo `docs/DATASET_LOCAL_STATUS.md` |
+| **`weather/`** | Ảnh / dataset Kaggle cho ML offline (`mwd`, `weather11`, `darkface`, …); tham khảo thêm [Landscape image colorization](https://www.kaggle.com/datasets/theblackmamba31/landscape-image-colorization) trong `docs/DATASET_LOCAL_STATUS.md` | **Ignore** toàn bộ cây (xem root `.gitignore`) — tự tải và giải nén theo `docs/DATASET_LOCAL_STATUS.md` |
 | **`thermal_optional/`** | LLVIP, KAIST, … (tùy chọn) | **Ignore** (cùng chính sách) |
 | **`training/`** | JSONL đã merge / train-test split (`optical_only_train.jsonl`, …) | Thường **ignore** `*.jsonl` — không có placeholder trên git; tạo thư mục khi cần: `mkdir -p data/training` |
 

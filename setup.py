@@ -18,7 +18,8 @@ setup(
     package_dir={"": "src"},
     packages=find_packages(where="src"),
     install_requires=[
-        "numpy>=1.24,<2",
+        # Keep in sync with pyproject.toml [project] dependencies.
+        "numpy>=1.26,<2",
         "opencv-python>=4.8,<4.13",
     ],
     entry_points={

@@ -2,7 +2,7 @@
 
 **Tổng quan thư mục:** công cụ **offline** để trích `FeatureRecord` → JSONL, gộp/cân bằng, split train/test stratified, validate/check — không chạy trong vòng lặp 60 FPS trên RPi. Tổng quan sản phẩm và thiết bị: [`README.md`](../README.md).
 
-Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classifier ENV (offline trên Mac/Linux), không chạy trên RPi. Chi tiết layout dataset cục bộ: [`docs/DATASET_LOCAL_STATUS.md`](../docs/DATASET_LOCAL_STATUS.md). Kế hoạch ràng buộc (C1–C10): [`docs/OFFLINE_ML_PLAN.md`](../docs/OFFLINE_ML_PLAN.md).
+Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classifier ENV (offline trên Mac/Linux), không chạy trên RPi. Chi tiết layout dataset cục bộ: [`docs/DATASET_LOCAL_STATUS.md`](../docs/DATASET_LOCAL_STATUS.md). Kế hoạch ràng buộc (C1–C10, archive): [`legacy/OFFLINE_ML_PLAN.md`](../legacy/OFFLINE_ML_PLAN.md).
 
 ## Công cụ
 
@@ -17,6 +17,26 @@ Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classif
 
 Train model: [`../models/train_classifier.py`](../models/train_classifier.py) (không nằm trong `tools/`).
 
+## Feature set version
+
+**Current:** `FEATURE_SET_OPTICAL_ONLY` = **12 features** (`nir_blue_mean_ema` added as feature #12 in Task 5).
+
+> **Breaking change:** JSONL files generated with the **old 11-feature schema** are incompatible
+> with the current `models/train_classifier.py`. The trained bundle will be rejected by
+> `EnvClassifier._load` (feature_set mismatch → `available=False`). The system degrades
+> safely to rule-based routing until a 12-feature bundle is deployed.
+
+**Retrain steps after schema bump:**
+1. Regenerate JSONL: `python tools/offline_pipeline.py ...` — output will include `nir_blue_mean_ema`.
+2. Split: `python tools/split_stratified_jsonl.py ...`
+3. Train: `python models/train_classifier.py --mode optical_only --dataset data/training/...`
+4. `rsync` new bundle to RPi; set `ML_MODEL_PATH` in config.
+
+`nir_blue_mean_ema` (B-channel mean EMA of `nir_small_bgr`, α=0.55) is **distinct** from
+`main.py`'s existing `nir_b_ema` (brightness scalar EMA). Both coexist; different fields,
+different semantics. The naming-collision guard is enforced by
+`tests/test_feature_schema.py::test_nir_b_ema_not_in_feature_set`.
+
 ## Dataset trên đĩa (`data/weather/`)
 
 | `--dataset` | `--input-dir` (khuyến nghị) | Cách gắn nhãn |
@@ -28,10 +48,9 @@ Train model: [`../models/train_classifier.py`](../models/train_classifier.py) (k
 | `darkface` | `data/weather/darkface` | Ảnh trong `image/` → map `night_clear` (xem `label_mapping.yaml`) |
 | `exdark_street` | `data/weather/ExDark` | Chỉ thư mục Boat, Bus, Car, Motorbike → `normal_night` |
 | `glare_street` | `data/weather/glare` | Mọi ảnh trừ đường dẫn có segment `mask` → `glare` |
-| `indoor_cvpr` | `data/weather/indoor/indoorCVPR_09/Images` | Một vài scene (bar, bedroom, kitchen, classroom, mall, office) → `indoor` |
 | `backlight` | `data/weather/backlight` | Ảnh phẳng trong thư mục (hoặc lồng nhẹ) → `backlight` (một lớp, key `all` trong `label_mapping.yaml`) |
 
-Các dataset `darkface`, `exdark_street`, `glare_street`, `indoor_cvpr`, `backlight` dùng **`--max-env-samples`** (mặc định **3000**), **`--sample-seed`** (thứ tự xáo ảnh, mặc định 42), và **`--cap-seed`**: mức subsample sau jitter mặc định **khác mỗi lần chạy** (entropy OS); truyền `--cap-seed INT` nếu muốn cố định cap (ví dụ `--cap-seed 42` giống hành vi cũ khi cap luôn cùng một số).
+Các dataset `darkface`, `exdark_street`, `glare_street`, `backlight` dùng **`--max-env-samples`** (mặc định **3000**), **`--sample-seed`** (thứ tự xáo ảnh, mặc định 42), và **`--cap-seed`**: mức subsample sau jitter mặc định **khác mỗi lần chạy** (entropy OS); truyền `--cap-seed INT` nếu muốn cố định cap (ví dụ `--cap-seed 42` giống hành vi cũ khi cap luôn cùng một số).
 
 **Ghi thêm theo lớp (để chia train/test dễ):** thêm `--by-label-dir logs/ml/by_label` — mỗi bản ghi cũng được **append** vào `logs/ml/by_label/<nhãn>.jsonl`. Trước khi chạy lại toàn bộ dataset, xóa hoặc dùng thư mục trống để không trộn lần chạy cũ.
 
@@ -59,13 +78,11 @@ Chi tiết và kích thước: [`docs/DATASET_LOCAL_STATUS.md`](../docs/DATASET_
    #   --output logs/ml/offline_exdark.jsonl
    # python tools/offline_pipeline.py --dataset glare_street --input-dir data/weather/glare \
    #   --output logs/ml/offline_glare.jsonl
-   # python tools/offline_pipeline.py --dataset indoor_cvpr \
-   #   --input-dir data/weather/indoor/indoorCVPR_09/Images --output logs/ml/offline_indoor.jsonl
    # python tools/offline_pipeline.py --dataset backlight --input-dir data/weather/backlight \
    #   --output logs/ml/offline_backlight.jsonl
 
    # Các giá trị --dataset: image2weather | weather_time | mwd | weather11 | llvip_nir |
-   #   darkface | exdark_street | glare_street | indoor_cvpr | backlight
+   #   darkface | exdark_street | glare_street | backlight
    ```
 
 3. **Validate** — trước khi merge hoặc train:
@@ -114,7 +131,7 @@ Chạy `python tools/<script>.py --help` để xem đủ tham số.
 2. **`mix_datasets.py`** → `data/training/optical_only.jsonl`, rồi **`train_classifier.py`** (baseline).
 3. **Không bắt buộc Image2Weather** nếu đã đủ mẫu; bổ sung sau nếu cần đa dạng weather.
 4. **Lớp ENV thiếu** — chủ yếu **field RPi**; `tools/label_session.py` trong plan **chưa có** trong repo.
-5. **Production** — chỉ sau Phase 3C trên RPi (C6 trong `OFFLINE_ML_PLAN.md`).
+5. **Production** — chỉ sau Phase 3C trên RPi (C6 trong `legacy/OFFLINE_ML_PLAN.md`).
 
 ## Phụ thuộc
 

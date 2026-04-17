@@ -1,7 +1,7 @@
 # References and Links — Smart Binocular (IEEE Style)
 
-**Document version:** 2026-04-10 (rev. 2)  
-**Scope:** Sources cited or implied in `docs/ALGORITHMS_DETAILED.md`, `docs/ALGORITHM_INTEGRATION_TIERS.md`, `smart_binocular/fusion_advanced.py`, and `smart_binocular/MODES_ALGORITHMS.md`, plus the LearnOpenCV tutorial requested by the project; **additionally**, Cursor research threads and `weekly_report.md` (Apr. 2026) on NIRGB–GS (3D Gaussian Splatting + NIR), lightweight IR enhancement (CLAHE, RGF, FPGA implementations), Retinex surveys, IR–visible fusion, the LLVIP dataset, and IMX290 / NIR-channel labeling for training.  
+**Document version:** 2026-04-17 (rev. 4 — adds [36]–[65] from `research_report_20260415_env_policy_branching_optical_v4.md`)  
+**Scope:** Sources cited or implied in `docs/ALGORITHMS_DETAILED.md`, `docs/ALGORITHM_INTEGRATION_TIERS.md`, `smart_binocular/fusion_advanced.py`, and `smart_binocular/MODES_ALGORITHMS.md`, plus the LearnOpenCV tutorial requested by the project; **additionally**, Cursor research threads and `weekly_report.md` (Apr. 2026) on NIRGB–GS (3D Gaussian Splatting + NIR), lightweight IR enhancement (CLAHE, RGF, FPGA implementations), Retinex surveys, IR–visible fusion, the LLVIP dataset, IMX290 / NIR-channel labeling for training, and `docs/DATASET_LOCAL_STATUS.md` (including the optional Kaggle *Landscape image colorization* dataset [35]); **additionally**, `docs/research_report_20260415_env_policy_branching_optical_v4.md` (ENV optical buckets A–F, DCP/dehaze, rain median, multi-label CC, temporal stabilization) — bibliography entries [36]–[65] below.  
 **Citation style:** IEEE Transactions reference list conventions — initials + surname, *italic* journal/book, `vol.`, `no.`, `pp.`, month abbrev., year, `doi:` or arXiv ID; online sources use *[Online]* and *Available:*.
 
 ---
@@ -72,11 +72,71 @@
 
 [34] X. Jia *et al.*, “LLVIP: A Visible-infrared Paired Dataset for Low-light Vision,” in *Proc. IEEE/CVF Int. Conf. Comput. Vis. Workshops (ICCVW)*, Oct. 2021, pp. 3489–3497, doi: 10.1109/ICCVW54120.2021.00389. *arXiv preprint arXiv:2108.10831*, Aug. 2021. [Online]. Available: https://doi.org/10.1109/ICCVW54120.2021.00389 ; https://arxiv.org/abs/2108.10831 ; project page: https://bupt-ai-cz.github.io/LLVIP/
 
+[36] K. He, J. Sun, and X. Tang, “Single Image Haze Removal Using Dark Channel Prior,” in *Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)*, 2009. [Online]. Available: https://doi.org/10.1109/CVPR.2009.5206515
+
+[37] K. He, J. Sun, and X. Tang, “Single Image Haze Removal Using Dark Channel Prior,” *IEEE Trans. Pattern Anal. Mach. Intell.*, vol. 33, no. 12, pp. 2341–2353, Dec. 2011, doi: 10.1109/TPAMI.2011.195. (TPAMI journal version of DCP; complements [13] CVPR 2011 duplicate venue.) [Online]. Available: https://doi.org/10.1109/TPAMI.2011.195
+
+[38] J.-P. Tarel and N. Hautière, “Fast Visibility Restoration from a Single Color or Gray Level Image,” in *Proc. IEEE Int. Conf. Comput. Vis. (ICCV)*, 2009, pp. 2201–2208, doi: 10.1109/ICCV.2009.5459251. [Online]. Available: https://doi.org/10.1109/ICCV.2009.5459251
+
+[39] H. Bai *et al.*, “A new approach to develop optimal CLAHE algorithm,” *Optik*, vol. 133, pp. 52–63, 2017, doi: 10.1016/j.ijleo.2016.10.104. [Online]. Available: https://doi.org/10.1016/j.ijleo.2016.10.104
+
+[40] A. M. Reza, “Realization of the contrast limited adaptive histogram equalization (CLAHE) for real-time image enhancement,” *J. VLSI Signal Process. Syst.*, vol. 38, no. 1, pp. 35–44, 2004, doi: 10.1023/B:VLSI.0000028532.53896.2b. [Online]. Available: https://doi.org/10.1023/B:VLSI.0000028532.53896.2b
+
+[41] J. Y. Kim, L. S. Kim, and S. H. Hwang, “An advanced contrast enhancement using partially overlapped sub-block histogram equalization,” *IEEE Trans. Circuits Syst. Video Technol.*, vol. 11, no. 4, pp. 475–484, Apr. 2001, doi: 10.1109/76.915423. [Online]. Available: https://doi.org/10.1109/76.915423
+
+[42] S. K. Nayar and V. Branzoi, “Adaptive Dynamic Range Imaging: Optical Control of Pixel Exposures Over Space and Time,” in *Proc. IEEE Int. Conf. Comput. Vis. (ICCV)*, 2003, pp. 1168–1175, doi: 10.1109/ICCV.2003.1238326. [Online]. Available: https://doi.org/10.1109/ICCV.2003.1238326
+
+[43] E. Reinhard, M. Stark, P. Shirley, and J. Ferwerda, “Photographic tone reproduction for digital images,” *ACM Trans. Graph.*, vol. 21, no. 3, pp. 267–276, Jul. 2002, doi: 10.1145/566654.566575. [Online]. Available: https://doi.org/10.1145/566654.566575
+
+[44] E. Reinhard *et al.*, *High Dynamic Range Imaging: Acquisition, Display, and Image-Based Lighting*, 2nd ed. San Francisco, CA, USA: Morgan Kaufmann, 2010.
+
+[45] J. Read, B. Pfahringer, G. Holmes, and E. Frank, “Classifier chains for multi-label classification,” *Mach. Learn.*, vol. 85, no. 3, pp. 333–359, Dec. 2011, doi: 10.1007/s10994-011-5257-5. [Online]. Available: https://doi.org/10.1007/s10994-011-5257-5
+
+[46] G. Tsoumakas and I. Katakis, “Multi-label classification: An overview,” *Int. J. Data Warehousing Mining*, vol. 3, no. 3, pp. 1–13, 2007, doi: 10.4018/jdwm.2007070101. [Online]. Available: https://doi.org/10.4018/jdwm.2007070101
+
+[47] M. S. Sorower, “A literature survey on algorithms for multi-label learning,” M.S. thesis, Oregon State Univ., Corvallis, OR, USA, 2010.
+
+[48] L.-W. Kang, C.-W. Lin, and Y.-H. Fu, “Automatic Single-Image-Based Rain Streaks Removal via Image Decomposition,” *IEEE Trans. Image Process.*, vol. 21, no. 4, pp. 1742–1755, Apr. 2012, doi: 10.1109/TIP.2011.2179070. [Online]. Available: https://doi.org/10.1109/TIP.2011.2179070
+
+[49] A. K. Tripathi and S. Mukhopadhyay, “Removal of rain from videos: A review,” *Signal, Image Video Process.*, vol. 8, no. 8, pp. 1421–1430, Nov. 2014, doi: 10.1007/s11760-012-0397-6. (Report cites 2012; journal volume 8(8) often listed as 2014.) [Online]. Available: https://doi.org/10.1007/s11760-012-0397-6
+
+[50] S. Gu *et al.*, “Joint Convolutional Analysis and Synthesis Sparse Representation for Single Image Layer Separation,” in *Proc. IEEE Int. Conf. Comput. Vis. (ICCV)*, 2017, pp. 1708–1716, doi: 10.1109/ICCV.2017.186. [Online]. Available: https://doi.org/10.1109/ICCV.2017.186
+
+[51] Y. Li *et al.*, “Heavy Rain Image Restoration: Integrating Physics Model and Conditional Adversarial Learning,” in *Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)*, 2019, pp. 1633–1642, doi: 10.1109/CVPR.2019.00171. [Online]. Available: https://doi.org/10.1109/CVPR.2019.00171
+
+[52] R. T. Tan, “Visibility in Bad Weather from a Single Image,” in *Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)*, 2008, pp. 1–8, doi: 10.1109/CVPR.2008.4587643. [Online]. Available: https://doi.org/10.1109/CVPR.2008.4587643
+
+[53] R. Fattal, “Single Image Dehazing,” *ACM Trans. Graph.*, vol. 27, no. 3, Art. no. 72, Aug. 2008, doi: 10.1145/1360612.1360671. [Online]. Available: https://doi.org/10.1145/1360612.1360671
+
+[54] Q. Zhu, J. Mai, and L. Shao, “A Fast Single Image Haze Removal Algorithm Using Color Attenuation Prior,” *IEEE Trans. Image Process.*, vol. 24, no. 11, pp. 3522–3533, Nov. 2015, doi: 10.1109/TIP.2015.2469960. [Online]. Available: https://doi.org/10.1109/TIP.2015.2469960
+
+[55] D. Berman, T. Treibitz, and S. Avidan, “Non-local Image Dehazing,” in *Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)*, 2016, pp. 1674–1682, doi: 10.1109/CVPR.2016.183. [Online]. Available: https://doi.org/10.1109/CVPR.2016.183
+
+[56] B. Li *et al.*, “Benchmarking Single-Image Dehazing and Beyond,” *IEEE Trans. Image Process.*, vol. 28, no. 1, pp. 492–505, Jan. 2019, doi: 10.1109/TIP.2018.2867051. [Online]. Available: https://doi.org/10.1109/TIP.2018.2867051
+
+[57] E. D. Pisano *et al.*, “Contrast Limited Adaptive Histogram Equalization Image Processing to Improve the Detection of Simulated Spiculations in Dense Mammograms,” *J. Digit. Imaging*, vol. 11, no. 4, pp. 193–200, 1998, doi: 10.1007/BF03178082. [Online]. Available: https://doi.org/10.1007/BF03178082
+
+[58] J. A. Stark, “Adaptive image contrast enhancement using generalizations of histogram equalization,” *IEEE Trans. Image Process.*, vol. 9, no. 5, pp. 889–896, May 2000, doi: 10.1109/83.841534. [Online]. Available: https://doi.org/10.1109/83.841534
+
+[59] B. D. Lucas and T. Kanade, “An iterative image registration technique with an application to stereo vision,” in *Proc. Imaging Understanding Workshop*, 1981, pp. 121–130. (Often cited as IJCAI’81; DARPA IU Workshop.) [Online]. Available: https://www.ri.cmu.edu/pub_files/pub3/lucas_bruce_1981_2/lucas_bruce_1981_2.pdf
+
+[60] V. Lepetit and P. Fua, “Keypoint recognition using randomized trees,” *IEEE Trans. Pattern Anal. Mach. Intell.*, vol. 28, no. 9, pp. 1465–1479, Sep. 2006, doi: 10.1109/TPAMI.2006.188. [Online]. Available: https://doi.org/10.1109/TPAMI.2006.188
+
+[61] O. H. Schmitt, “A thermionic trigger,” *J. Sci. Instrum.*, vol. 15, no. 1, pp. 24–26, Jan. 1938, doi: 10.1088/0950-7671/15/1/305. (Historical “Schmitt trigger”; cited in report for hysteresis analogy.) [Online]. Available: https://doi.org/10.1088/0950-7671/15/1/305
+
+[62] P. J. Werbos, “Backpropagation through time: What it does and how to do it,” *Proc. IEEE*, vol. 78, no. 10, pp. 1550–1560, Oct. 1990, doi: 10.1109/5.58337. [Online]. Available: https://doi.org/10.1109/5.58337
+
+[63] L. Breiman, “Random forests,” *Mach. Learn.*, vol. 45, no. 1, pp. 5–32, Oct. 2001, doi: 10.1023/A:1010933404324. [Online]. Available: https://doi.org/10.1023/A:1010933404324
+
+[64] F. Pedregosa *et al.*, “Scikit-learn: Machine Learning in Python,” *J. Mach. Learn. Res.*, vol. 12, pp. 2825–2830, 2011. [Online]. Available: https://jmlr.org/papers/v12/pedregosa11a.html
+
+[65] R. Raskar, A. Ilie, and J. Yu, “Image fusion for context enhancement and video surrealism,” in *Proc. Int. Symp. Non-Photorealistic Animation Rendering (NPAR)*, 2004, pp. 85–152, doi: 10.1145/987657.987669. [Online]. Available: https://doi.org/10.1145/987657.987669
+
 ---
 
 ## III. Software, APIs, and non-paper sources (`ALGORITHM_INTEGRATION_TIERS.md`)
 
-These are **not** peer-reviewed articles; cite as manuals or online resources.
+These are **not** peer-reviewed articles; cite as manuals, **dataset repositories** (e.g. Kaggle [35]), or online resources.
 
 [21] OpenCV contributors, *OpenCV Library*, Open Source, Accessed: Apr. 10, 2026. [Online]. Available: https://opencv.org/
 
@@ -89,6 +149,8 @@ These are **not** peer-reviewed articles; cite as manuals or online resources.
 [25] Raspberry Pi Ltd., *vcgencmd* and system metrics (throttle, voltage), in *Raspberry Pi Documentation*, Accessed: Apr. 10, 2026. [Online]. Available: https://www.raspberrypi.com/documentation/computers/os.html
 
 [26] Internal project artifact: Cursor chat transcript ID `53b7de6c-0fde-4abd-94a2-7683e6b759a6` (used to reconstruct tier priorities in `ALGORITHM_INTEGRATION_TIERS.md`; **not** a citable academic source.)
+
+[35] theblackmamba31, “Landscape image colorization,” *Kaggle* dataset repository, Accessed: Apr. 15, 2026. [Online]. Available: https://www.kaggle.com/datasets/theblackmamba31/landscape-image-colorization (Optional offline data; listed in `docs/DATASET_LOCAL_STATUS.md` and `data/README.md`.)
 
 ---
 
@@ -110,6 +172,7 @@ These are **not** peer-reviewed articles; cite as manuals or online resources.
 | NIR / IR: lightweight enhancement & surveys (research threads) | CLAHE+RGF FPGA [28], lightweight IR FPGA [29], IR survey [30], Retinex survey [31], low-complexity Retinex [32], multiscale IR–vis fusion [33] | [28]–[33] |
 | NIRGB–GS (3D Gaussian Splatting + NIR; not real-time RPi default) | Scene reconstruction / novel views; compare cost vs. classical NIR path | [27] |
 | Visible–IR pairs, `nir_channel` in `train_classifier.py` | LLVIP dataset | [34] |
+| Landscape grayscale–color / colorization (optional) | Kaggle dataset | [35] |
 | `fusion_advanced.py` docstring | YOLO-thermal edge, Retinex, CLAHE | [17], [16], [15] |
 
 ---
@@ -130,7 +193,9 @@ These are **not** peer-reviewed articles; cite as manuals or online resources.
 - **IEEE spelling:** journal titles abbreviated per IEEE convention in formal submissions; this list uses full journal names for clarity in an internal repo — shorten for camera-ready IEEE papers.  
 - **arXiv:** Replace “See arXiv PDF for author list” with full author names from the PDF when preparing the final bibliography.  
 - **[12] vs [18]:** [12] is the **peer-reviewed paper**; [18] is the **tutorial** that walks through implementation — cite both when describing NIR night enhancement aligned with `hybrid_night_vision` / dark–bright pipeline narratives.  
-- **[27] vs [12], [28]–[32]:** [27] is **3DGS-based scene reconstruction** (high compute); [28]–[32] support **classical / low-complexity** enhancement suitable for embedded exploration — do not conflate with the ≤50 ms/frame HUD path without profiling.
+- **[27] vs [12], [28]–[32]:** [27] is **3DGS-based scene reconstruction** (high compute); [28]–[32] support **classical / low-complexity** enhancement suitable for embedded exploration — do not conflate with the ≤50 ms/frame HUD path without profiling.  
+- **[35]:** *Kaggle* repository (contributor username, not a formal author list); cite URL + access date for reproducibility.  
+- **[13], [36], [37]:** Dark channel prior (DCP) — [36] CVPR 2009; [13] CVPR 2011 listing in this file; [37] *IEEE TPAMI* extended journal version; pick one venue per citation need and avoid triple-counting the same claim.
 
 ---
 
@@ -142,6 +207,29 @@ These are **not** peer-reviewed articles; cite as manuals or online resources.
 | “Deep research” lightweight NIR: CLAHE, RGF, FPGA IR, Retinex surveys | [28]–[32] |
 | IR–visible fusion (multiscale + sparse low-rank) | [33] |
 | Grayscale / NIR dataset channel (`nir` vs `rgb`), domain gap | [34] |
+
+---
+
+## VIII. Cross-index: `docs/research_report_20260415_env_policy_branching_optical_v4.md` → references
+
+| Topic (report) | Refs |
+|----------------|------|
+| Dark channel prior / haze (DCP), He CVPR 2009 & TPAMI 2011 | [36], [37]; see also [13] (CVPR 2011 venue in prior list) |
+| Fast visibility / alternative dehaze | [38] |
+| CLAHE (optimal, real-time VLSI, sub-block HE) | [39]–[41]; foundational CLAHE [15]; medical CLAHE [57]; generalized hist. eq. [58] |
+| Glare / high dynamic range, tone mapping | [42], [43]; HDR book [44] |
+| Dehaze variants (single-image, CAP, non-local, benchmarks) | [52]–[56] |
+| Rain streaks / rain-in-video survey | [48], [49]; layer separation [50]; heavy rain [51] |
+| Multi-label classification, classifier chains, surveys | [45]–[47] |
+| Random Forest, scikit-learn | [63], [64] |
+| Lucas–Kanade (registration; report timing context) | [59] |
+| Kalman filter | [11] |
+| Schmitt trigger (historical; hysteresis analogy) | [61] |
+| BPTT / temporal recurrence | [62] |
+| Keypoint / randomized trees | [60] |
+| Image fusion (NPAR) | [65] |
+
+**Note:** Report Appendix A also cites “Nayar 2004” for glare — the formal bibliography uses Nayar & Branzoi ICCV 2003 [42]. Reinhard *et al.* TOG 2002 [43] vs photographic tone [12]/[18] narrative: use [43]–[44] for HDR pipeline citations.
 
 ---
 

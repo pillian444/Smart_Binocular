@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import queue
 import signal as sig_module
 import sys
 import time
@@ -49,6 +50,9 @@ from smartbinocular.env_presets import (
     EnvPresetController,
     _format_env_apply_log,
     apply_e1_overrides,
+    apply_secondary_hint,
+    auto_rule_preset_to_env_class,
+    compose_env_from_ml_top2,
     infer_env_tags_auto_rule,
     merge_opt_cfg_with_preset,
     restore_e1_from_snapshot,
@@ -65,20 +69,30 @@ from smartbinocular.thermal_pipeline import (
 )
 from smartbinocular.nir_pipeline import (
     HybridNIREnhancer,
+    OPTICAL_BUCKET_DISPATCH,
+    RainTemporalMedian,
     _nir_glare_metrics_from_gray,
     _nir_mean_brightness_bgr,
     _nir_gray_std_quick,
     nir_anti_glare_bgr,
     nir_compute_gray_cached,
+    nir_dehaze_lite,
     nir_glare_allowed,
     nir_glare_eval,
+    nir_nir_night_clahe,
+    nir_transition_blend,
 )
 from smartbinocular.display_pipeline import (
     DisplayTemporalGlareBlend,
     display_grade_and_cap_bgr,
 )
 from smartbinocular.feature_extractor import FeatureExtractor
-from smartbinocular.feature_schema import ENV_CLASS_TO_INT, ENV_INT_UNKNOWN
+from smartbinocular.feature_schema import (
+    ENV_CLASS_TO_INT,
+    ENV_INT_TO_CLASS,
+    ENV_INT_UNKNOWN,
+    FEATURE_SET_OPTICAL_ONLY,
+)
 from smartbinocular.motion import (
     DisplayShakeReducerLite,
     JerkGate,
@@ -105,6 +119,7 @@ from smartbinocular.utils import (
     dhash,
     MLLogger,
 )
+from smartbinocular.ml_inference import EnvClassifier, MLInferenceThread, MLSharedResult, MLTop2
 
 
 # Task 1.9: module-level capture integrity chain (initialised in main())
@@ -136,7 +151,6 @@ def write_capture_meta(
     nir_brightness: Optional[float],
     nir_b_ema: Optional[float],
     nir_use_raw_auto: bool,
-    nir_enhancer: HybridNIREnhancer,
     bear_h: float,
     bear_v: float,
     frame: Optional[np.ndarray] = None,
@@ -175,7 +189,6 @@ def write_capture_meta(
         nir_b_ema=nir_b_ema if mode in ("imx", "fusion") else None,
         nir_use_raw_auto=nir_use_raw_auto if mode in ("imx", "fusion") else None,
         show_raw_toggle=srt,
-        is_night_mode=nir_enhancer.is_night_mode if mode in ("imx", "fusion") else False,
         jerk_active=jerk_gate.active,
         glare_nir=glare_nir,
         glare_th=glare_th,
@@ -342,6 +355,7 @@ def main() -> None:
         detail_strength=float(cfg.get("nir_enhancer_detail_strength", 0.25)),
         clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
     )
+    rain_processor = RainTemporalMedian(n_frames=int(cfg.get("rain_median_frames", 3)))
     # Bug fix #2: GradientThermalFusion instantiation removed (dead code).
     # The class is kept in thermal_pipeline.py for future use.
 
@@ -477,6 +491,48 @@ def main() -> None:
         ml_logger = MLLogger(_ml_log_path, buffer_size=100, flush_interval_s=30.0)
         ml_feature_extractor = FeatureExtractor()
         print(f"  [ML] logging features → {_ml_log_path} (interval={int(cfg.get('ML_LOG_INTERVAL', 5))} frames)")
+
+    # ── ML runtime inference init (Phase 3C.6 — observe-only) ────────────────
+    # Env vars override CONFIG: ML_INFERENCE_ENABLED=1 and ML_MODEL_PATH=<path>
+    _ml_inference_enabled: bool = bool(cfg.get("ML_INFERENCE_ENABLED", False))
+    if os.environ.get("ML_INFERENCE_ENABLED", "").strip().lower() in ("1", "true"):
+        _ml_inference_enabled = True
+    _ml_model_path: Optional[str] = cfg.get("ML_MODEL_PATH") or None
+    if os.environ.get("ML_MODEL_PATH", "").strip():
+        _ml_model_path = os.environ["ML_MODEL_PATH"].strip()
+
+    _ml_classifier: Optional[EnvClassifier] = None
+    _ml_shared_result: Optional[MLSharedResult] = None
+    _ml_infer_thread: Optional[MLInferenceThread] = None
+    _ml_infer_queue: Optional[queue.Queue] = None  # type: ignore[type-arg]
+    _ml_infer_extractor: Optional[FeatureExtractor] = None
+    _ml_inference_active: bool = False
+
+    if _ml_inference_enabled and _ml_model_path:
+        _ml_classifier = EnvClassifier(str(_ml_model_path))
+        if _ml_classifier.available:
+            _ml_infer_queue = queue.Queue(maxsize=2)
+            _ml_shared_result = MLSharedResult()
+            _ml_infer_thread = MLInferenceThread(
+                _ml_classifier, _ml_shared_result, _ml_infer_queue,
+                ema_alpha=float(cfg.get("ml_posterior_ema_alpha", 0.55)),
+                ema_asym=dict(cfg.get("ml_posterior_ema_asym") or {}),
+            )
+            _ml_infer_thread.start()
+            _ml_infer_extractor = FeatureExtractor()
+            _ml_inference_active = True
+            print(
+                f"  [ML] inference active → {_ml_model_path} "
+                f"(interval={int(cfg.get('ML_INFERENCE_INTERVAL', 15))} frames)"
+            )
+        else:
+            print(
+                f"  [ML] WARNING: model load failed ({_ml_model_path}) "
+                "— inference disabled, running rule-based only"
+            )
+    elif _ml_inference_enabled:
+        print("  [ML] WARNING: ML_INFERENCE_ENABLED=True but ML_MODEL_PATH not set — inference disabled")
+
     cv.namedWindow("SmartBinocular", cv.WINDOW_NORMAL)
     cv.resizeWindow("SmartBinocular", *display_size)
 
@@ -490,8 +546,6 @@ def main() -> None:
 
     cv.setMouseCallback("SmartBinocular", _on_mouse_a1)
 
-    NIR_BRIGHT_RAW_ON = float(cfg.get("nir_schmitt_raw_on", 30.0))
-    NIR_DIM_ENHANCE_ON = float(cfg.get("nir_schmitt_dim_on", 18.0))
     NIR_B_EMA = 0.18
     SWITCH_FRAMES = 28
 
@@ -500,8 +554,8 @@ def main() -> None:
         homography_path=os.path.abspath(homography_path),
         display_size=(display_size[0], display_size[1]),
         fusion_alpha=alpha,
-        nir_schmitt_raw_on=NIR_BRIGHT_RAW_ON,
-        nir_schmitt_dim_on=NIR_DIM_ENHANCE_ON,
+        nir_schmitt_raw_on=float(cfg.get("nir_schmitt_raw_on", 30.0)),
+        nir_schmitt_dim_on=float(cfg.get("nir_schmitt_dim_on", 18.0)),
         nir_b_ema_coef=NIR_B_EMA,
         experiment_context=exp_context,
         optimization_config=opt_runtime_config,
@@ -519,8 +573,8 @@ def main() -> None:
 
     mode = "imx"
     nir_b_ema = None
-    nir_hyst_initialized = False
-    nir_use_raw_auto = True
+    nir_use_raw_auto = False   # Schmitt trigger removed; bucket dispatch handles routing
+    _stable_env_class: str = "normal_night"  # tracks latest stabilized ENV_CLASS for bucket dispatch
     show_raw: Dict[str, bool] = {"imx": False, "thermal": False}
     mode_switch_pending = None
     switch_frames_left = 0
@@ -532,7 +586,7 @@ def main() -> None:
     phase1_frame_idx = 0
     # Task 1.11: ENV classification rate-limiter
     _env_frame_idx: int = 0
-    _last_desired_env: str = env_fallback if env_fallback in ENV_PRESETS else "default"
+    _last_desired_env: str = "normal_night"  # default ENV_CLASS; overridden by ML or auto_rule
     ENV_CLASSIFICATION_INTERVAL: int = int(max(1, cfg.get("env_classification_interval", 10)))
     phase1_blobs: List[Dict[str, Any]] = []
     sector_alert_text = ""
@@ -547,11 +601,12 @@ def main() -> None:
     nir_brightness_subsample = int(max(1, int(cfg.get("nir_brightness_subsample", 4))))
     _last_thermal_mono_processed: Optional[float] = None
     _ml_log_counter: int = 0
+    _ml_infer_counter: int = 0
     _prev_ml_env_int: int = ENV_INT_UNKNOWN
 
     print("=" * 60)
     print("  1 = IMX (NIR)   2 = Thermal (3DNR)   3 = Fusion (NIR+Thermal)")
-    print("  NIR: raw khi sáng (Schmitt), grayscale+enhance khi tối")
+    print("  NIR: bucket dispatch A-F per ENV_CLASS (ML-primary, rule fallback)")
     print("  R = raw/processed   S = Save   A = Auto   +/- = trọng số pha trộn (Fusion)   Q = Thoát")
     print("  E = toggle E1/MAD detector lúc chạy")
     print("  (C4 + A6b blend + D2 tự động; HUD [JERK]/[GLARE] khi có)")
@@ -655,7 +710,7 @@ def main() -> None:
                 entering = mode_switch_pending
                 if entering in ("imx", "fusion") and mode not in ("imx", "fusion"):
                     nir_b_ema = None
-                    nir_hyst_initialized = False
+                    rain_processor.reset()
                 mode = entering
                 mode_switch_pending = None
                 shake.reset()
@@ -698,29 +753,46 @@ def main() -> None:
                 nir_b_ema = nir_brightness
             else:
                 nir_b_ema = (1.0 - NIR_B_EMA) * nir_b_ema + NIR_B_EMA * nir_brightness
-            b = nir_b_ema
-            if not nir_hyst_initialized:
-                nir_use_raw_auto = b >= 0.5 * (NIR_BRIGHT_RAW_ON + NIR_DIM_ENHANCE_ON)
-                nir_hyst_initialized = True
-            elif nir_use_raw_auto:
-                if b <= NIR_DIM_ENHANCE_ON:
-                    nir_use_raw_auto = False
-            else:
-                if b >= NIR_BRIGHT_RAW_ON:
-                    nir_use_raw_auto = True
             # Task 1.5/1.10: pass thermal guide only when explicitly enabled (costs 3-5 ms/frame).
-            # nir_guided_filter_enable defaults to False — set True in config to activate.
             _guided_enabled = bool(cfg.get("nir_guided_filter_enable", False))
             _th_guide = (
                 thermal_raw
                 if (_guided_enabled and mode == "fusion" and thermal_raw is not None)
                 else None
             )
-            nir_enhanced = None if nir_use_raw_auto else nir_enhancer.process(
-                nir_raw,
-                thermal_guide=_th_guide,
-                precomputed_small=_frame_cache.nir_320 if _frame_cache is not None else None,
-            )
+            _fc_small = _frame_cache.nir_320 if _frame_cache is not None else None
+            # Bucket dispatch: route to purpose-built optical function per ENV_CLASS.
+            _bucket = OPTICAL_BUCKET_DISPATCH.get(_stable_env_class, "A")
+            if _bucket == "A":
+                nir_enhanced = nir_enhancer.process(
+                    nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
+                )
+            elif _bucket == "B":
+                nir_enhanced = nir_nir_night_clahe(
+                    nir_raw,
+                    clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
+                )
+            elif _bucket == "C":
+                nir_enhanced = nir_anti_glare_bgr(
+                    nir_raw,
+                    high_pct=float(opt_cfg_base["nir_high_pct"]),
+                    saturate_at=float(opt_cfg_base["nir_saturate_at"]),
+                )
+            elif _bucket == "D":
+                nir_enhanced = nir_dehaze_lite(
+                    nir_raw, omega=float(cfg.get("fog_dehaze_omega", 0.85)),
+                )
+            elif _bucket == "E":
+                nir_enhanced = rain_processor.process(nir_raw)
+            elif _bucket == "F":
+                _b_norm = float(nir_b_ema) / 255.0 if nir_b_ema is not None else 0.3
+                nir_enhanced = nir_transition_blend(
+                    nir_raw, nir_enhancer, _b_norm, precomputed_small=_fc_small,
+                )
+            else:
+                nir_enhanced = nir_enhancer.process(
+                    nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
+                )
         elif mode == "thermal" and nir_raw is not None:
             # [ENV] EMA độ sáng NIR cho auto_rule khi chỉ xem thermal
             _nbm = _nir_mean_brightness_bgr(nir_raw, nir_brightness_subsample)
@@ -754,7 +826,7 @@ def main() -> None:
         # Task 1.7: sparse LK flow update (non-blocking, for ML feature vector)
         # Lean: skip khi _lean_lk=True (~2ms/frame saved; không ảnh hưởng display)
         if nir_raw is not None and _frame_cache is not None and not _lean_lk:
-            _nir_160_gray = cv.cvtColor(_frame_cache.nir_160, cv.COLOR_BGR2GRAY)
+            _nir_160_gray = _frame_cache.nir_160[:, :, 1]  # green channel as NIR luminance proxy
             lk_flow.update(None, nir_gray_small=_nir_160_gray)
         soft_motion_active = bool(
             bool(cfg.get("fix_nir_motion_gating", True)) and jerk_gate.near_active and not jerk_gate.active
@@ -778,8 +850,9 @@ def main() -> None:
             )
             _prev_th_detail_mode = bool(getattr(thermal_proc, "last_detail_mode_active", False))
 
-        # ── Bug fix #4+5: Cache NIR gray ONCE per frame before ENV block ──────
-        # Avoids triple BGR→GRAY in _nir_mean_brightness_bgr, _nir_gray_std_quick, nir_glare_eval.
+        # ── Bug fix #4+5: Cache NIR luminance ONCE per frame before ENV block ─
+        # Reuses green-channel proxy from FrameCache; avoids redundant resizes in
+        # _nir_mean_brightness_bgr, _nir_gray_std_quick, nir_glare_eval.
         # Also caches nir_glare_eval result to avoid calling it twice (ENV block + display path).
         _nir_gray_cache: Optional[np.ndarray] = None
         _nir_brightness_cache: Optional[float] = None
@@ -807,6 +880,7 @@ def main() -> None:
             if env_fb not in ENV_PRESETS:
                 env_fb = "default"
             desired = env_fb
+            _ml_secondary_hint: Optional[str] = None  # only set by auto_rule + compositor
             if _em == "manual":
                 mp = str(cfg.get("env_manual_preset", "default"))
                 desired = mp if mp in ENV_PRESETS else env_fb
@@ -814,46 +888,72 @@ def main() -> None:
                 # Task 1.11: rate-limit ENV feature extraction to every N frames
                 _env_frame_idx += 1
                 _run_env_classification = (_env_frame_idx % ENV_CLASSIFICATION_INTERVAL == 0)
-                if nir_raw is not None and _run_env_classification:
-                    _is_night = bool(nir_enhancer.is_night_mode) if mode in ("imx", "fusion") else (
-                        nir_b_ema is not None and nir_b_ema < 22.0
+
+                # ML-primary routing: compositor maps top-1/top-2 to (env_class, hint).
+                _ml_desired_class: Optional[str] = None
+                if _ml_inference_active and _ml_shared_result is not None:
+                    _ml_top2 = _ml_shared_result.get()
+                    _thr_primary = float(cfg.get("ml_confidence_threshold", 0.62))
+                    _thr_secondary = float(cfg.get("ml_secondary_confidence_threshold", 0.20))
+                    _c1 = ENV_INT_TO_CLASS.get(_ml_top2.label_int_1)
+                    _c2 = ENV_INT_TO_CLASS.get(_ml_top2.label_int_2)
+                    _eff, _ml_secondary_hint = compose_env_from_ml_top2(
+                        class_1=_c1,
+                        proba_1=_ml_top2.proba_1,
+                        class_2=_c2,
+                        proba_2=_ml_top2.proba_2,
+                        primary_threshold=_thr_primary,
+                        secondary_threshold=_thr_secondary,
                     )
-                    # Bug fix #4: reuse cached gray for std computation
+                    if _eff is not None:
+                        _ml_desired_class = _eff
+
+                if _ml_desired_class is not None:
+                    # ML wins: desired is already an ENV_CLASS name
+                    _last_desired_env = _ml_desired_class
+                    desired = _ml_desired_class
+                elif nir_raw is not None and _run_env_classification:
+                    # Fallback: rule-based heuristic -> map to ENV_CLASS
                     if _nir_gray_cache is not None:
                         _std = float(np.std(_nir_gray_cache.astype(np.float32)))
-                        # Bug fix #5: compute nir_glare_eval once using cached gray, cache result
-                        _need_g, _gl_early, _p_hi, _p99, _mx = _nir_glare_metrics_from_gray(
+                        _need_g, _nir_gl, _p_hi, _p99, _mx = _nir_glare_metrics_from_gray(
                             _nir_gray_cache,
                             high_pct=float(opt_cfg_base["nir_high_pct"]),
                             saturate_at=float(opt_cfg_base["nir_saturate_at"]),
                             use_fast=True,
                         )
-                        _nir_glare_result_cache = (_need_g, _gl_early)
+                        _nir_glare_result_cache = (_need_g, _nir_gl)
                     else:
                         _std = _nir_gray_std_quick(nir_raw)
-                        _need_g, _gl_early = nir_glare_eval(
+                        _need_g, _nir_gl = nir_glare_eval(
                             nir_raw,
                             high_pct=float(opt_cfg_base["nir_high_pct"]),
                             saturate_at=float(opt_cfg_base["nir_saturate_at"]),
                             use_fast=True,
                         )
-                        _nir_glare_result_cache = (_need_g, _gl_early)
+                        _nir_glare_result_cache = (_need_g, _nir_gl)
                     tags = infer_env_tags_auto_rule(
                         nir_b_ema=nir_b_ema,
-                        is_night_mode=_is_night,
                         nir_gray_std=_std,
-                        glare_nir=_gl_early,
+                        glare_nir=_nir_gl,
                         haze_config_on=bool(cfg.get("opt_haze_preset", False)),
                         std_low=float(cfg.get("env_auto_nir_gray_std_low", 20.0)),
                         std_high=float(cfg.get("env_auto_nir_gray_std_high", 52.0)),
                     )
-                    _last_desired_env = select_env_preset_from_tags(tags)
+                    _rule_preset = select_env_preset_from_tags(tags)
+                    _last_desired_env = auto_rule_preset_to_env_class(_rule_preset)
                     desired = _last_desired_env
                 else:
-                    # Skip expensive feature extraction — reuse last decision
+                    # Skip expensive feature extraction: reuse last decision
                     desired = _last_desired_env
             stable = env_controller.update(desired if desired in ENV_PRESETS else env_fb)
+            # Normalize to ENV_CLASS for bucket dispatch: handles manual-mode old preset names.
+            _stable_env_class = (
+                stable if stable in OPTICAL_BUCKET_DISPATCH
+                else auto_rule_preset_to_env_class(stable)
+            )
             opt_cfg_runtime = merge_opt_cfg_with_preset(opt_cfg_base, stable)
+            opt_cfg_runtime = apply_secondary_hint(opt_cfg_runtime, _ml_secondary_hint)
             env_stable_for_hud = stable
             _pobj = ENV_PRESETS.get(stable) or ENV_PRESETS["default"]
             env_display_grade = dict(_pobj.get("display_grade") or {})
@@ -865,6 +965,8 @@ def main() -> None:
                     _pobj.get("thermal_extra"),
                     _pobj.get("thermal_3dnr_alpha"),
                 )
+                thermal_proc.update_runtime_params(opt_cfg_runtime)
+                nir_enhancer.update_runtime_params(opt_cfg_runtime)
                 restore_e1_from_snapshot(e1_detector, e1_defaults_snapshot)
                 apply_e1_overrides(e1_detector, _pobj.get("e1_overrides") or {})
                 temporal_glare.prev_weight = float(opt_cfg_runtime["temporal_prev_weight"])
@@ -918,7 +1020,54 @@ def main() -> None:
                     skew_ms=_skew_ml,
                     fusion_alpha=float(alpha),
                 )
-                ml_logger.log(_rec.to_dict())
+                _log_dict = _rec.to_dict()
+                # Inject latest ML prediction into the JSONL record (T021 — additive, non-breaking)
+                if _ml_inference_active and _ml_shared_result is not None:
+                    _ml_top2_log = _ml_shared_result.get()
+                    _log_dict["ml_env_label"] = _ml_top2_log.label_int_1
+                    _log_dict["ml_confidence"] = round(_ml_top2_log.proba_1, 4)
+                    _log_dict["ml_env_label_2"] = _ml_top2_log.label_int_2
+                    _log_dict["ml_confidence_2"] = round(_ml_top2_log.proba_2, 4)
+                ml_logger.log(_log_dict)
+
+        # ── ML inference dispatch (Phase 3C.6 — observe-only, never blocks) ──
+        if (
+            _ml_inference_active
+            and _ml_infer_queue is not None
+            and _ml_infer_extractor is not None
+            and _frame_cache is not None
+            and nir_raw is not None
+        ):
+            _ml_infer_counter += 1
+            _ml_iv2 = int(max(1, int(cfg.get("ML_INFERENCE_INTERVAL", 15))))
+            if _ml_infer_counter % _ml_iv2 == 0:
+                try:
+                    _th_ch2 = (
+                        "lwir"
+                        if (
+                            thermal_raw is not None
+                            and thermal_raw.size > 0
+                            and float(thermal_raw.max()) > 0.0
+                        )
+                        else "none"
+                    )
+                    _infer_rec = _ml_infer_extractor.extract(
+                        _frame_cache,
+                        nir_channel="nir",
+                        thermal_channel=_th_ch2,
+                        ts=time.time(),
+                        prev_env_class=_prev_ml_env_int,
+                        source="rpi",
+                        frame_idx=_ml_infer_counter,
+                        has_motion=False,
+                        has_temporal=True,
+                    )
+                    _infer_vec = _infer_rec.to_feature_array(FEATURE_SET_OPTICAL_ONLY)
+                    _ml_infer_queue.put_nowait(_infer_vec)
+                except queue.Full:
+                    pass  # queue full — drop stale dispatch, thread will catch up
+                except Exception:  # noqa: BLE001
+                    pass  # extract or array conversion failed — skip silently
 
         # E1 effective state: config flag AND CLI lean AND runtime toggle
         # _lean_e1=True → tắt cứng (CLI). _e1_runtime_enabled → toggle bằng phím 'e'.
@@ -995,9 +1144,7 @@ def main() -> None:
                 src = nir_raw
             else:
                 src = nir_enhanced if nir_enhanced is not None else nir_raw
-            nir_ok_glare = nir_glare_allowed(
-                nir_brightness, NIR_BRIGHT_RAW_ON, nir_enhancer.is_night_mode, display_raw=use_raw
-            )
+            nir_ok_glare = nir_glare_allowed()
             src_in = src
             glare_nir = False
             if thermal_proc.anti_glare_enabled and nir_ok_glare:
@@ -1086,9 +1233,7 @@ def main() -> None:
         else:  # fusion
             use_raw = show_raw.get("imx") or nir_use_raw_auto
             nir_src = nir_raw if use_raw else (nir_enhanced if nir_enhanced is not None else nir_raw)
-            nir_ok_glare = nir_glare_allowed(
-                nir_brightness, NIR_BRIGHT_RAW_ON, nir_enhancer.is_night_mode, display_raw=use_raw
-            )
+            nir_ok_glare = nir_glare_allowed()
             nir_in = nir_src
             glare_nir = False
             if thermal_proc.anti_glare_enabled and nir_ok_glare:
@@ -1270,7 +1415,6 @@ def main() -> None:
             mode=mode,
             fps=fps,
             nir_brightness=nir_brightness,
-            is_night_mode=nir_enhancer.is_night_mode if mode in ("imx", "fusion") else False,
             jerk_active=jerk_gate.active,
             glare_nir=glare_nir,
             glare_th=glare_th,
@@ -1304,7 +1448,7 @@ def main() -> None:
                     thesis_metrics=thesis_metrics,
                     fps=fps, alpha=alpha, nir_brightness=nir_brightness,
                     nir_b_ema=nir_b_ema, nir_use_raw_auto=nir_use_raw_auto,
-                    nir_enhancer=nir_enhancer, bear_h=bear_h, bear_v=bear_v,
+                    bear_h=bear_h, bear_v=bear_v,
                     frame=out,
                 )
                 print("Đã lưu:", path, "+ meta JSON")
@@ -1328,7 +1472,7 @@ def main() -> None:
                 thesis_metrics=thesis_metrics,
                 fps=fps, alpha=alpha, nir_brightness=nir_brightness,
                 nir_b_ema=nir_b_ema, nir_use_raw_auto=nir_use_raw_auto,
-                nir_enhancer=nir_enhancer, bear_h=bear_h, bear_v=bear_v,
+                bear_h=bear_h, bear_v=bear_v,
             frame=out,
             )
             print("Đã lưu:", path, "+ meta JSON")
@@ -1339,10 +1483,7 @@ def main() -> None:
         cv.putText(out, f"{labels[mode]}{raw_tag}", (8, 22), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 1)
         cv.putText(out, f"FPS:{fps:.0f} a:{alpha:.2f}", (display_size[0] - 155, 22),
                    cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
-        if mode == "imx" and not show_raw.get("imx") and nir_enhancer.is_night_mode:
-            cv.putText(out, "[NIGHT]", (8, 44), cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
-
-        hud_y = 64 if (mode == "imx" and not show_raw.get("imx") and nir_enhancer.is_night_mode) else 44
+        hud_y = 44
         tag_parts = []
         if jerk_gate.active:
             tag_parts.append("JERK")
@@ -1388,6 +1529,25 @@ def main() -> None:
         _put_right(f"A1 dH={_bh} dV={_bv}", 44, (200, 230, 255))
         _put_right(f"S6 skew {_sk_disp}", 66, (160, 255, 200))
 
+        # ML inference debug overlay (T020 — only when active + debug mode)
+        if _ml_inference_active and _ml_shared_result is not None and bool(cfg.get("debug", False)):
+            _ml_top2_hud = _ml_shared_result.get()
+            _ml_name1 = (
+                _ml_classifier.label_name(_ml_top2_hud.label_int_1)
+                if _ml_classifier is not None
+                else f"cls{_ml_top2_hud.label_int_1}"
+            )
+            _ml_name2 = (
+                _ml_classifier.label_name(_ml_top2_hud.label_int_2)
+                if _ml_classifier is not None
+                else f"cls{_ml_top2_hud.label_int_2}"
+            )
+            _put_right(
+                f"ML:{_ml_name1} {_ml_top2_hud.proba_1:.2f} | {_ml_name2} {_ml_top2_hud.proba_2:.2f}",
+                88,
+                (180, 220, 255),
+            )
+
         cv.imshow("SmartBinocular", out)
 
         if _ml_log_enabled:
@@ -1395,6 +1555,10 @@ def main() -> None:
 
     if ml_logger is not None:
         ml_logger.close()
+
+    if _ml_infer_thread is not None:
+        _ml_infer_thread.stop()
+        _ml_infer_thread.join(timeout=1.0)
 
     thermal_cap.stop()
     nir_cap.stop()

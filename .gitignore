@@ -1,8 +1,8 @@
 # ── Local / IDE / secrets ─────────────────────────────────────────────────────
-.claude/
 .remember/
 .venv/
-CLAUDE.md
+.gitnexus/
+.claude/
 
 # ── Python build & cache ─────────────────────────────────────────────────────
 __pycache__/
@@ -20,7 +20,9 @@ data/weather/
 data/thermal_optional/
 
 # ── ML logs & artifacts (regenerate with offline_pipeline) ─────────────────────
+# No .gitkeep placeholders — dirs are created on first write; ignore content below.
 logs/ml/
+logs/debug/
 
 # Model bundles (large; metrics *.json may still be tracked)
 models/**/*.joblib
@@ -33,4 +35,5 @@ scripts/*
 data/_staging/
 
 # -- Weekly report files ───────────────────────────────────────────────────────
+weekly_report/
 weekly_report.md

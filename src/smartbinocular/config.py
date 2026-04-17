@@ -30,6 +30,15 @@ _VALID_OPT_OVERRIDES_KEYS: frozenset = frozenset({
     "fusion_alpha_boost",
     "display_l_max",
     "display_l_max_when_glare",
+    # NIR bucket-dispatch overrides
+    "nir_enhancer_clahe_clip_scale",
+    "nir_enhancer_detail_strength",
+    "fog_dehaze_omega",
+    "rain_median_frames",
+    # Thermal bilateral filter — wired via ThermalProcessor.update_runtime_params()
+    "thermal_bilateral_d",
+    "thermal_bilateral_sigma_color",
+    "thermal_bilateral_sigma_space",
     # profile keys that may come through
     "thermal_high_pct",
     "thermal_saturate_at",
@@ -128,11 +137,28 @@ CONFIG: Dict[str, Any] = {
     "env_classification_interval": 15,
     # ── ML / ENV classifier (Phase 3A.7 — wired in main.py after offline pipeline validates) ──
     # Disabled by default; set ML_LOG_ENABLED=True to start logging feature records.
-    # Do NOT enable until validate_schema.py PASS on sample JSONL (see OFFLINE_ML_PLAN.md).
+    # Do NOT enable until validate_schema.py PASS on sample JSONL (see legacy/OFFLINE_ML_PLAN.md).
     "ML_LOG_ENABLED": False,
     "ML_LOG_DIR": "logs/ml",
     "ML_LOG_INTERVAL": 5,    # log one feature record every N frames
     "ML_MODEL_PATH": None,   # str path to models/production/env_classifier.joblib, or None
+    # ── ML runtime inference (Phase 3C.6 — observe-only; does NOT influence preset selection) ──
+    # Predictions are written to HUD (debug only) and JSONL, but env_presets remains rule-driven.
+    # Override via env vars: ML_INFERENCE_ENABLED=1 and ML_MODEL_PATH=<path>.
+    # Requires ML_MODEL_PATH to be set; silently stays disabled if model file is missing.
+    "ML_INFERENCE_ENABLED": False,
+    "ML_INFERENCE_INTERVAL": 15,  # run inference every N frames (decoupled from ML_LOG_INTERVAL)
+    # ── ML routing (Phase 3D — bucket dispatch) ──────────────────────────────
+    "ml_confidence_threshold": 0.62,         # primary: minimum top-1 confidence to use ML label
+    "ml_secondary_confidence_threshold": 0.20,  # secondary: minimum top-2 confidence for compositor hint; below this, top-2 is treated as noise
+    # ── ML posterior EMA (Task 4) ─────────────────────────────────────────────
+    # Smooths the full per-class probability vector before deriving MLTop2.
+    # alpha=1.0 disables EMA (passthrough). Resolved via ENV_CLASS_TO_INT in MLInferenceThread.
+    "ml_posterior_ema_alpha": 0.55,
+    "ml_posterior_ema_asym": {"glare": [0.85, 0.45]},  # {class_name: [alpha_up, alpha_down]}
+    # ── NIR bucket-dispatch params ────────────────────────────────────────────
+    "fog_dehaze_omega": 0.85,    # Bucket D: DCP transmission factor (0.5–0.95)
+    "rain_median_frames": 3,     # Bucket E: temporal median window size
     "experiment": {
         "scenario_type": "unspecified",
         "environment": "unspecified",

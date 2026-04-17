@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import cv2 as cv
@@ -40,23 +40,23 @@ def _max_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
 
 
 def _nir_mean_brightness_bgr(nir_bgr: np.ndarray, subsample: int) -> float:
-    """Ước lượng độ sáng trung bình NIR cho Schmitt / HUD.
+    """Ước lượng độ sáng trung bình NIR (kênh xanh) cho HUD / metrics.
 
-    k = 1: giữ hành vi cũ (mean trên full-resolution gray).
+    k = 1: mean trên full-resolution green channel.
     k > 1: resize về ~(w/k)×(h/k) rồi mean — giảm ~k² phép trên pixel.
     """
     k = int(subsample)
     if k <= 1:
-        return float(np.mean(cv.cvtColor(nir_bgr, cv.COLOR_BGR2GRAY)))
+        return float(np.mean(nir_bgr[:, :, 1]))
     h, w = nir_bgr.shape[:2]
     tw = max(1, w // k)
     th = max(1, h // k)
     small = cv.resize(nir_bgr, (tw, th), interpolation=cv.INTER_AREA)
-    return float(np.mean(cv.cvtColor(small, cv.COLOR_BGR2GRAY)))
+    return float(np.mean(small[:, :, 1]))
 
 
 def _nir_gray_std_quick(nir_bgr: np.ndarray, max_side: int = 128) -> float:
-    g = cv.cvtColor(nir_bgr, cv.COLOR_BGR2GRAY)
+    g = nir_bgr[:, :, 1]  # green channel as NIR luminance proxy
     h, w = g.shape[:2]
     m = max(h, w)
     if m > max_side:
@@ -66,7 +66,7 @@ def _nir_gray_std_quick(nir_bgr: np.ndarray, max_side: int = 128) -> float:
 
 
 def _nir_gray_for_stats(frame_bgr: np.ndarray, max_side: int = 112) -> np.ndarray:
-    gray = cv.cvtColor(frame_bgr, cv.COLOR_BGR2GRAY)
+    gray = frame_bgr[:, :, 1]  # green channel as NIR luminance proxy
     h, w = gray.shape[:2]
     m = max(h, w)
     if m <= max_side:
@@ -131,25 +131,14 @@ def nir_compute_gray_cached(
     else:
         tw, th = w, h
     small = cv.resize(nir_bgr, (tw, th), interpolation=cv.INTER_AREA)
-    gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY)
+    gray = small[:, :, 1]  # green channel as NIR luminance proxy
     brightness = float(np.mean(gray))
     return gray, brightness
 
 
-def nir_glare_allowed(
-    nir_brightness_mean: float,
-    nir_raw_threshold: float,
-    is_night_mode: bool,
-    *,
-    display_raw: bool = False,
-) -> bool:
-    """NIR anti-glare chỉ khi cảnh sáng / flare; night grayscale → không (tránh báo giả sau enhance).
-
-    ``display_raw``: đang hiển thị buffer raw → luôn cho phép.
-    """
-    if display_raw or nir_brightness_mean >= nir_raw_threshold:
-        return True
-    return not is_night_mode
+def nir_glare_allowed() -> bool:
+    """Luôn cho phép đường anti-glare trên BGR (preset / ML quyết định môi trường)."""
+    return True
 
 
 def nir_glare_eval(
@@ -210,7 +199,7 @@ def nir_a1_lite_tone_map_bgr(
     shadow_ceil: float = 0.48,
 ) -> np.ndarray:
     """A1-lite tone mapping."""
-    gray = cv.cvtColor(frame_bgr, cv.COLOR_BGR2GRAY).astype(np.float32)
+    gray = frame_bgr[:, :, 1].astype(np.float32)  # green channel as luminance proxy
     g0 = np.clip(gray / 255.0, 1e-6, 1.0)
     g = np.power(g0, gamma)
     g = np.where(g > roll_t, roll_t + (g - roll_t) * roll_scale, g)
@@ -233,9 +222,99 @@ def nir_anti_glare_bgr(
     return nir_a1_lite_tone_map_bgr(frame_bgr, gamma=gamma)
 
 
+# ─── Bucket B: nir_night — single CLAHE pass ─────────────────────────────────
+
+def nir_nir_night_clahe(frame: np.ndarray, clahe_clip_scale: float = 1.0) -> np.ndarray:
+    """Bucket B: NIR-night — one CLAHE at clip=3.0×scale on LAB L channel. ~1-2 ms."""
+    lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
+    l, a, b = cv.split(lab)
+    clip = float(np.clip(3.0 * clahe_clip_scale, 0.5, 8.0))
+    clahe = cv.createCLAHE(clipLimit=clip, tileGridSize=(4, 4))
+    return cv.cvtColor(cv.merge([clahe.apply(l), a, b]), cv.COLOR_LAB2BGR)
+
+
+# ─── Bucket D: fog dehaze-lite ────────────────────────────────────────────────
+
+def nir_dehaze_lite(frame: np.ndarray, omega: float = 0.85) -> np.ndarray:
+    """Bucket D: DCP dehazing at 160×120 downsample. ~4-6 ms on RPi4.
+
+    omega controls transmission strength: 0.5 (subtle) – 0.95 (aggressive).
+    """
+    orig_h, orig_w = frame.shape[:2]
+    small = cv.resize(frame, (160, 120), interpolation=cv.INTER_AREA)
+    I = small.astype(np.float32) / 255.0
+    dark = np.min(I, axis=2)
+    dark = _min_filter(dark, 5)
+    top_mask = dark >= np.quantile(dark, 0.99)
+    A_val = float(I[top_mask].mean()) if np.any(top_mask) else 0.85
+    A_val = float(np.clip(A_val, 0.5, 1.0))
+    t = np.clip(1.0 - float(omega) * (dark / max(A_val, 1e-6)), 0.1, 1.0)
+    J = np.clip((I - A_val) / t[..., None] + A_val, 0.0, 1.0)
+    dehazed = (J * 255.0).astype(np.uint8)
+    return cv.resize(dehazed, (orig_w, orig_h), interpolation=cv.INTER_LINEAR)
+
+
+# ─── Bucket E: rain temporal median ──────────────────────────────────────────
+
+class RainTemporalMedian:
+    """Bucket E: N-frame temporal median for rain destreaking. ~4-6 ms on RPi4."""
+
+    def __init__(self, n_frames: int = 3) -> None:
+        self.n = max(2, int(n_frames))
+        self._buf: deque = deque(maxlen=self.n)
+
+    def process(self, frame: np.ndarray) -> np.ndarray:
+        self._buf.append(frame.copy())
+        if len(self._buf) < self.n:
+            return frame
+        stack = np.stack(list(self._buf), axis=0).astype(np.float32)
+        return np.median(stack, axis=0).astype(np.uint8)
+
+    def reset(self) -> None:
+        self._buf.clear()
+
+
+# ─── Bucket F: transition blend (A + C) ──────────────────────────────────────
+
+def nir_transition_blend(
+    frame: np.ndarray,
+    nir_enhancer: "HybridNIREnhancer",
+    nir_b_ema_norm: float,
+    *,
+    lo: float = 0.15,
+    hi: float = 0.45,
+    precomputed_small: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Bucket F: blend Bucket A (night enhance) + Bucket C (anti-glare) by brightness EMA.
+
+    w=0 (dark) → full Bucket A; w=1 (bright) → full Bucket C.
+    """
+    w = float(np.clip((nir_b_ema_norm - lo) / max(hi - lo, 1e-6), 0.0, 1.0))
+    a_out = nir_enhancer.process(frame, precomputed_small=precomputed_small)
+    c_out = nir_anti_glare_bgr(frame)
+    return cv.addWeighted(a_out, 1.0 - w, c_out, w, 0.0)
+
+
+# ─── Optical bucket dispatch table ───────────────────────────────────────────
+
+OPTICAL_BUCKET_DISPATCH: Dict[str, str] = {
+    # ENV_CLASS → bucket key
+    "night_clear":  "A",  # HybridNIREnhancer (dark channel + adaptive CLAHE)
+    "normal_night": "A",  # HybridNIREnhancer
+    "nir_night":    "B",  # single CLAHE at clip=3.0 (lower-power night)
+    "glare":        "C",  # nir_anti_glare_bgr tone-map / passthrough
+    "backlight":    "C",  # nir_anti_glare_bgr
+    "normal_day":   "C",  # nir_anti_glare_bgr (passthrough when no compression needed)
+    "fog":          "D",  # nir_dehaze_lite DCP at 160×120
+    "rain":         "E",  # RainTemporalMedian 3-frame median
+    "transition":   "F",  # blend A + C by brightness EMA
+    "default":      "A",  # safe fallback
+}
+
+
 class HybridNIREnhancer:
     """NIR pipeline: Dark/Bright Channel + Atmosphere Light + Adaptive CLAHE + detail.
-    Khi tối (night mode): chuyển grayscale (SNR boost sqrt(3)) + brightness boost mạnh."""
+    Toàn bộ trên BGR (không ép gray, không Schmitt)."""
 
     def __init__(
         self,
@@ -258,9 +337,6 @@ class HybridNIREnhancer:
         self.A_buffer: deque = deque(maxlen=10)
         self.A_buffer.append(self.last_A)
         self.brightness_buffer: deque = deque(maxlen=15)
-        self.is_night_mode = False
-        self._night_hyst = False
-        self._night_hyst_ready = False
 
         _cs = float(np.clip(float(clahe_clip_scale), 0.25, 2.0))
         # Three fixed CLAHE objects selected by brightness — matches night_vision.py pattern.
@@ -274,6 +350,21 @@ class HybridNIREnhancer:
         self.min_boost = 1.1
         self.max_boost = 1.8
         self.p = 0.05
+
+    def update_runtime_params(self, opt_cfg: Dict) -> None:
+        """Update detail_strength and CLAHE clip scale from opt_cfg_runtime on preset-stable change.
+
+        Called at most once per stable-preset transition (not per frame). Safe when keys are absent.
+        """
+        if "nir_enhancer_detail_strength" in opt_cfg:
+            self.detail_strength = float(max(0.0, float(opt_cfg["nir_enhancer_detail_strength"])))
+        if "nir_enhancer_clahe_clip_scale" in opt_cfg:
+            _cs = float(np.clip(float(opt_cfg["nir_enhancer_clahe_clip_scale"]), 0.25, 2.0))
+            self.clahe_levels = {
+                "very_dark": cv.createCLAHE(clipLimit=3.0 * _cs, tileGridSize=(4, 4)),
+                "dark":      cv.createCLAHE(clipLimit=2.0 * _cs, tileGridSize=(6, 6)),
+                "medium":    cv.createCLAHE(clipLimit=1.5 * _cs, tileGridSize=(8, 8)),
+            }
 
     def _compute_channels(self, I_float: np.ndarray):
         min_ch = np.min(I_float, axis=2)
@@ -310,17 +401,15 @@ class HybridNIREnhancer:
         weight_map: Optional[np.ndarray],
         avg_brightness: float,
         *,
-        is_night_mode: bool = False,
-        cur_bright: float = 0.0,
+        cur_bright: float = 0.5,
     ) -> np.ndarray:
-        """Single LAB pass: CLAHE + weight-map boost + unsharp + optional night-mode boost.
+        """Single LAB pass: CLAHE + weight-map boost + unsharp + optional dark-scene L boost.
 
         CLAHE selection follows night_vision.py: 3 fixed pre-created objects selected by
         avg_brightness. No per-frame entropy computation (entropy mode removed to reduce
         ~0.2 ms/frame overhead and match the simpler, predictable cost of night_vision.py).
 
-        Night-mode brightness boost is merged into this pass (eliminates the extra
-        BGR→LAB→BGR round-trip that followed _apply_clahe_boost in the old code).
+        Dark-scene L boost (when cur_bright is low) replaces the former gray + Schmitt path.
         """
         lab = cv.cvtColor(bgr_small, cv.COLOR_BGR2LAB)
         l, a, b = cv.split(lab)
@@ -345,8 +434,8 @@ class HybridNIREnhancer:
             blur = cv.GaussianBlur(l_enh, (3, 3), 0.5)
             l_enh = l_enh + self.detail_strength * (l_enh - blur)
 
-        # Night-mode brightness boost merged here — avoids second BGR↔LAB round-trip.
-        if is_night_mode:
+        # Dark-scene L boost on BGR path (no grayscale conversion).
+        if cur_bright < 0.45:
             night_boost = 2.2 if cur_bright < 0.15 else (1.6 if cur_bright < 0.25 else 1.3)
             l_enh = l_enh * night_boost
 
@@ -366,7 +455,7 @@ class HybridNIREnhancer:
         thermal_guide: Optional[np.ndarray] = None,
         precomputed_small: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """Xử lý 1 frame NIR. Khi tối: grayscale (3ch merge tăng SNR) + brightness boost.
+        """Xử lý 1 frame NIR trên BGR (resize nhỏ rồi CLAHE + dark boost theo độ sáng).
 
         thermal_guide: raw thermal 80×62 for guided filter (Task 1.5). Optional.
         precomputed_small: pre-downscaled 320×240 BGR from FrameCache (Task 1.10). Optional.
@@ -394,24 +483,9 @@ class HybridNIREnhancer:
             )
 
         self.frame_count += 1
-        gray_small = cv.cvtColor(small, cv.COLOR_BGR2GRAY)
-        cur_bright = float(np.mean(gray_small)) / 255.0
+        # Độ sáng từ kênh xanh (proxy luminance), giữ nguyên BGR cho toàn pipeline.
+        cur_bright = float(np.mean(small[:, :, 1])) / 255.0
         self.brightness_buffer.append(cur_bright)
-        # Schmitt quanh 0.45: tránh bật/tắt grayscale khi sáng lỡ cỡ
-        _off, _on = 0.48, 0.40
-        if not self._night_hyst_ready:
-            self._night_hyst = cur_bright < 0.45
-            self._night_hyst_ready = True
-        elif self._night_hyst:
-            if cur_bright > _off:
-                self._night_hyst = False
-        else:
-            if cur_bright < _on:
-                self._night_hyst = True
-        self.is_night_mode = self._night_hyst
-
-        if self.is_night_mode:
-            small = cv.cvtColor(gray_small, cv.COLOR_GRAY2BGR)
 
         I_float = small.astype(np.float32) / 255.0
 
@@ -432,11 +506,7 @@ class HybridNIREnhancer:
             weight = self.last_weight
 
         avg_b = float(np.mean(self.brightness_buffer)) if self.brightness_buffer else cur_bright
-        enhanced = self._apply_clahe_boost(
-            small, weight, avg_b,
-            is_night_mode=self.is_night_mode,
-            cur_bright=cur_bright,
-        )
+        enhanced = self._apply_clahe_boost(small, weight, avg_b, cur_bright=cur_bright)
         enhanced = self._color_correct(enhanced, self.last_A)
 
         return cv.resize(enhanced, (orig_w, orig_h))

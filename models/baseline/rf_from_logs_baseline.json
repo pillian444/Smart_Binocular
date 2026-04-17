@@ -1,0 +1,39 @@
+{
+  "cv_balanced_accuracy_mean": 0.7355235398497157,
+  "cv_balanced_accuracy_std": 0.008028187387646133,
+  "train_balanced_accuracy": 1.0,
+  "n_samples": 11981,
+  "n_features": 12,
+  "cv_folds": 5,
+  "feature_importances": {
+    "nir_mean_brightness": 0.12046652983622792,
+    "nir_std": 0.10440785366909842,
+    "nir_entropy": 0.07684047955284729,
+    "nir_p95": 0.07441350982570798,
+    "nir_glare_score": 0.07527867220878906,
+    "nir_sharpness": 0.12048942778241045,
+    "nir_dark_fraction": 0.11241405627390919,
+    "nir_saturation_mean": 0.21094122301532808,
+    "hour_of_day_sin": 0.0,
+    "hour_of_day_cos": 0.0,
+    "prev_env_class": 0.0,
+    "nir_blue_mean_ema": 0.1047482478356815
+  },
+  "training_mode": "optical_only",
+  "feature_set": [
+    "nir_mean_brightness",
+    "nir_std",
+    "nir_entropy",
+    "nir_p95",
+    "nir_glare_score",
+    "nir_sharpness",
+    "nir_dark_fraction",
+    "nir_saturation_mean",
+    "hour_of_day_sin",
+    "hour_of_day_cos",
+    "prev_env_class",
+    "nir_blue_mean_ema"
+  ],
+  "deploy_ready": true,
+  "notes": "Primary production model. Works on ALL hardware configs. Optical-only \u2014 no MI48 required."
+}
