@@ -1,4 +1,10 @@
-"""motion.py — Motion detection and display stabilization: JerkGate, OpsecLocalOnly, OneEuroFilter1D, DisplayShakeReducerLite."""
+"""
+Motion estimation and display stabilization used from ``main``.
+
+:class:`JerkGate` flags sharp motion on NIR for HUD and gating.
+:class:`DisplayShakeReducerLite` smooths the final BGR before ``imshow``.
+:class:`SparseOpticalFlowMotion` feeds ML feature vectors (optional; lean mode skips it).
+"""
 
 from __future__ import annotations
 
@@ -15,24 +21,27 @@ from smartbinocular.nir_pipeline import _percentile_u8_from_hist
 
 @dataclass
 class OpsecLocalOnly:
-    """D1: chỉ local; khi bật, hook mạng/stream kiểm tra allow_outbound_network()."""
+    """Local-only opsec stub: when enabled, outbound networking should be denied."""
 
     enabled: bool = False
 
     def allow_outbound_network(self) -> bool:
+        """Return False if local-only mode is active."""
         return not self.enabled
 
     def toggle(self) -> bool:
+        """Flip ``enabled`` and return the new value."""
         self.enabled = not self.enabled
         return self.enabled
 
 
 class OneEuroFilter1D:
-    """One Euro 1D — không cần sensor; chỉ cần đo và thời gian."""
+    """1D One Euro filter for smoothing shift estimates (no IMU required)."""
 
     __slots__ = ("min_cutoff", "beta", "d_cutoff", "x_prev", "dx_prev", "t_prev", "_initialized")
 
     def __init__(self, min_cutoff: float = 1.15, beta: float = 0.018, d_cutoff: float = 1.0):
+        """Create filter with One Euro cutoff parameters."""
         self.min_cutoff = float(min_cutoff)
         self.beta = float(beta)
         self.d_cutoff = float(d_cutoff)
@@ -42,16 +51,19 @@ class OneEuroFilter1D:
         self._initialized = False
 
     def reset(self) -> None:
+        """Clear state so the next sample re-initializes the filter."""
         self._initialized = False
 
     @staticmethod
     def _smoothing_factor(dt: float, cutoff: float) -> float:
+        """Interpolation alpha from timestep and cutoff frequency."""
         if dt <= 0:
             dt = 1e-6
         r = 2.0 * math.pi * cutoff * dt
         return r / (r + 1.0)
 
     def __call__(self, x: float, t: float) -> float:
+        """Filter measurement ``x`` at monotonic time ``t``; returns smoothed value."""
         x = float(x)
         t = float(t)
         if not self._initialized:
@@ -75,9 +87,10 @@ class OneEuroFilter1D:
 
 
 class JerkGate:
-    """D2: proxy rung từ chênh lệch hai frame NIR raw (thay IMU sau).
+    """Image-based jerk detector on consecutive NIR frames (IMU placeholder).
 
-    Dùng ảnh thu nhỏ + ngưỡng cao + N khung liên tiếp vượt ngưỡng để giảm báo giả.
+    Uses a downscaled green-channel proxy, a high percentile of frame difference,
+    and consecutive-frame confirmation to limit false positives.
     """
 
     def __init__(
@@ -91,6 +104,7 @@ class JerkGate:
         lite_mode: bool = True,
         perf_benchmark_samples: int = 24,
     ):
+        """Configure thresholds, hold duration, and optional lite-mode percentile path."""
         self.diff_threshold = diff_threshold
         self.hold_frames = hold_frames
         self.consecutive_frames = max(1, int(consecutive_frames))
@@ -110,6 +124,7 @@ class JerkGate:
         self._perf_n = 0
 
     def reset(self) -> None:
+        """Clear differencing history after mode switches (invoked from ``main``)."""
         self._prev_gray = None
         self._hold = 0
         self._strike = 0
@@ -119,16 +134,19 @@ class JerkGate:
 
     @staticmethod
     def _ema_update(cur: float, val: float, alpha: float = 0.12) -> float:
+        """Exponential moving average helper for micro-benchmark EMAs."""
         if cur <= 0.0:
             return float(val)
         return float((1.0 - alpha) * cur + alpha * float(val))
 
     def get_saved_ms_estimate(self) -> float:
+        """Estimated ms/frame saved when lite percentile path is used (perf logging)."""
         if self._perf_n <= 0:
             return 0.0
         return max(0.0, self._perf_old_ms_ema - self._perf_new_ms_ema)
 
     def _to_small_gray(self, nir_bgr: np.ndarray) -> np.ndarray:
+        """Downscale green channel to at most ``max_side`` for differencing."""
         gray = nir_bgr[:, :, 1]  # green channel as NIR luminance proxy
         h, w = gray.shape[:2]
         m = max(h, w)
@@ -142,6 +160,7 @@ class JerkGate:
         )
 
     def _percentile_fast_u8(self, arr_u8: np.ndarray, pct: float) -> float:
+        """Histogram-based percentile for uint8 ``absdiff`` (lite mode)."""
         hist = np.bincount(arr_u8.ravel(), minlength=256).astype(np.int32)
         return _percentile_u8_from_hist(hist, pct)
 
@@ -151,8 +170,10 @@ class JerkGate:
         *,
         precomputed_gray: Optional[np.ndarray] = None,
     ) -> None:
-        """Update jerk gate. Pass precomputed_gray (max_side=128) from FrameCache to skip
-        the internal resize+cvtColor — saves ~0.4 ms/frame (Task 1.10)."""
+        """Update jerk state from ``nir_bgr`` or a precomputed small gray from ``FrameCache``.
+
+        Passing ``precomputed_gray`` skips internal resize and saves ~0.4 ms/frame.
+        """
         if nir_bgr is None and precomputed_gray is None:
             if self._hold > 0:
                 self._hold -= 1
@@ -202,7 +223,7 @@ class JerkGate:
 
 
 class DisplayShakeReducerLite:
-    """Giảm rung hiển thị: blend (IIR + adaptive) hoặc shift (phaseCorrelate + One Euro)."""
+    """Stabilize displayed frames via temporal blend or sub-pixel phase-correlation shift."""
 
     def __init__(
         self,
@@ -218,6 +239,7 @@ class DisplayShakeReducerLite:
         one_euro_beta: float = 0.018,
         one_euro_d_cutoff: float = 1.0,
     ):
+        """``mode`` is ``off``, ``blend``, or ``shift``; see :meth:`process` for behavior."""
         self.mode = mode
         self.blend_current_weight = blend_current_weight
         self.shift_ema = shift_ema
@@ -233,12 +255,14 @@ class DisplayShakeReducerLite:
         self._sy = 0.0
 
     def set_mode(self, mode: str) -> None:
+        """Clamp unknown modes to ``off`` and reset internal state."""
         if mode not in ("off", "blend", "shift"):
             mode = "off"
         self.mode = mode
         self.reset()
 
     def reset(self) -> None:
+        """Drop previous-frame buffers and reset One Euro filters."""
         self._prev_bgr = None
         self._prev_gray_small = None
         self._sx = self._sy = 0.0
@@ -251,6 +275,7 @@ class DisplayShakeReducerLite:
         jerk_active: bool = False,
         soft_motion_active: bool = False,
     ) -> np.ndarray:
+        """Return stabilized ``frame_bgr``; pass-through on jerk or soft-motion guard."""
         if self.mode == "off" or frame_bgr is None:
             return frame_bgr
         if jerk_active or soft_motion_active:
@@ -318,6 +343,7 @@ class DisplayShakeReducerLite:
         return out
 
     def cycle_mode(self) -> str:
+        """Advance ``off`` → ``blend`` → ``shift`` → ``off``; return the new mode name."""
         order = ("off", "blend", "shift")
         try:
             i = order.index(self.mode)
@@ -327,15 +353,15 @@ class DisplayShakeReducerLite:
         return self.mode
 
 
-# ─── Task 1.7: Sparse optical flow ───────────────────────────────────────────
+# ─── Sparse optical flow (ML motion features) ───────────────────────────────
 
 class SparseOpticalFlowMotion:
-    """Lucas-Kanade sparse optical flow on 160×120 NIR.
+    """Lucas–Kanade sparse flow on downscaled NIR (parallel to :class:`JerkGate`).
 
-    Runs alongside JerkGate (does NOT replace it). Provides direction-aware
-    motion vectors and motion_jerk for the ML feature vector (Phase 3+).
+    Exposes ``motion_magnitude``, ``motion_direction``, and ``motion_jerk`` for
+    :class:`~smartbinocular.feature_extractor.FeatureExtractor` and JSONL logging.
 
-    Cost: ~2 ms on RPi4 at 160×120 with 20 Shi-Tomasi corners.
+    Cost: about 2 ms on Raspberry Pi 4 at 160×120 with ~20 corners.
     """
 
     def __init__(
@@ -346,6 +372,7 @@ class SparseOpticalFlowMotion:
         lk_win: int = 11,
         lk_levels: int = 2,
     ):
+        """Configure corner count, LK window, and refresh cadence."""
         self.max_points = int(max_points)
         self.refresh_interval = int(max(1, refresh_interval))
         self.small_size = tuple(small_size)
@@ -366,6 +393,7 @@ class SparseOpticalFlowMotion:
         self.motion_jerk: float = 0.0         # frame-to-frame Δ magnitude
 
     def reset(self) -> None:
+        """Clear corners and public motion scalars (e.g. after stream reconfigure)."""
         self._prev_gray = None
         self._pts = None
         self._frame_idx = 0
@@ -374,6 +402,7 @@ class SparseOpticalFlowMotion:
         self.motion_jerk = 0.0
 
     def _to_gray(self, nir_bgr: np.ndarray) -> np.ndarray:
+        """Resize to ``small_size`` and take green channel as luminance proxy."""
         return cv.resize(nir_bgr, self.small_size, interpolation=cv.INTER_AREA)[:, :, 1]
 
     def update(
@@ -382,7 +411,7 @@ class SparseOpticalFlowMotion:
         *,
         nir_gray_small: Optional[np.ndarray] = None,
     ) -> None:
-        """Update flow state. Pass nir_gray_small (160×120 gray) to skip resize+cvtColor."""
+        """Advance flow state; pass ``nir_gray_small`` to skip internal resize."""
         if nir_bgr is None and nir_gray_small is None:
             return
         curr = nir_gray_small if nir_gray_small is not None else self._to_gray(nir_bgr)

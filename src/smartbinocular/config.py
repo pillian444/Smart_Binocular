@@ -1,4 +1,11 @@
-"""config.py — Configuration constants, CONFIG dict, and optimization profile resolution."""
+"""
+Central configuration for the fusion runtime.
+
+``CONFIG`` is merged with CLI flags and environment presets in ``main.py``.
+Paths such as ``HOMOGRAPHY_PATH`` tie into ``hardware.load_homography``.
+Optimization profiles from :func:`resolve_optimization_profile` feed display
+and sensor tuning used by NIR, thermal, and fusion stages.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +34,7 @@ _VALID_OPT_OVERRIDES_KEYS: frozenset = frozenset({
     "temporal_prev_weight",
     "thermal_floor",
     "thermal_fg_threshold",
+    "thermal_fg_max_ratio",
     "fusion_alpha_boost",
     "display_l_max",
     "display_l_max_when_glare",
@@ -62,35 +70,57 @@ CONFIG: Dict[str, Any] = {
     "opt_disable_profiles": False,
     "opt_haze_preset": False,
     "opt_disable_s6_quality_gate": False,
+    # When True, merge :data:`RPI_THROUGHPUT_DEFAULTS` in ``main`` (after CLI) for RPi field fps.
+    "rpi_throughput": True,
+    # When True, also merge :data:`RPI_THROUGHPUT_MAX_DEFAULTS` (aggressive fusion / cache / NIR / thermal cuts).
+    "rpi_throughput_max": True,
+    # Jerk / ML gray resize max side (64–128; lower = faster, coarser).
+    "framecache_small_max_side": 128,
+    # HybridNIR working size (must match precomputed 320×240 from FrameCache when using defaults).
+    "nir_enhancer_proc_w": 320,
+    "nir_enhancer_proc_h": 240,
+    # Odd min/max filter half-width in HybridNIR (3 is cheaper than 5).
+    "nir_enhancer_patch_size": 5,
+    # S6: skip ``get_last_mono`` skew and skew HUD when False (faster; metrics get ``None`` skew).
+    "stream_skew_compute_enable": True,
+    # A1: skip bearing, crosshair, and right HUD bearing / skew text when False.
+    "hud_bearing_enabled": True,
+    # ``full`` = LAB grade + L cap; ``luma_only`` = single L cap (Tier S4) without color grade.
+    "display_grade_mode": "full",  # full | luma_only
+    # When True, apply per-pixel anti-glare on thermal AGC *display* path. False = 3DNR + AGC + edge only.
+    "thermal_display_glare_suppression": True,
+    # NIR: replace C/D/F with cheaper buckets (B/A/E with shorter median). Night classes unchanged.
+    "nir_optical_lite": False,
+    # When ``nir_optical_lite`` and bucket E, temporal median uses this many frames (2 is cheaper than 3).
+    "rain_median_frames_lite": 2,
     "fix_nir_motion_gating": True,
     "nir_soft_motion_ratio": 0.62,
-    "fix_thermal_detail_preserve": True,
+    # False: skip per-frame Sobel detail branch in ``ThermalProcessor.process`` (faster on RPi).
+    "fix_thermal_detail_preserve": False,
     "thermal_detect_raw_mix": 0.55,
     "thermal_detail_grad_threshold": 9.0,
     "thermal_detail_threshold_relax": 3.0,
-    "thermal_capture_blur_ksize": 1,  # 1 = tắt Gaussian blur ở capture thermal
-    # Thermal quality (updated from 0.28 → 0.10: giảm noise reinject vào 3DNR display)
+    "thermal_capture_blur_ksize": 1,  # 1 disables Gaussian blur on thermal capture
+    # Thermal quality (0.28 → 0.10: less raw noise reinjected into 3DNR display path)
     "thermal_display_raw_mix": 0.10,
-    # Thermal display edge enhancement (áp dụng sau AGC, trước colormap trong mode thermal/fusion)
-    # 0.0 = tắt. 0.35 was over-sharpening sensor noise on the 80×62 source frame.
+    # Thermal display edge enhancement (after AGC, before colormap in thermal/fusion)
+    # 0.0 = off. 0.35 over-sharpened sensor noise on the 80×62 source frame.
     # Reduced to 0.25: cleaner edge pop without amplifying noise.
-    "thermal_display_edge_strength": 0.25,
-    "thermal_detect_use_anti_glare": False,  # mặc định tắt; ENV preset glare_heavy có thể bật
-    "nir_enhancer_detail_strength": 0.25,
-    "nir_enhancer_clahe_clip_scale": 1.0,  # nhân clipLimit CLAHE (very_dark/dark/medium)
-    # Guided filter (Task 1.5): off by default — costs 3-5 ms/frame in fusion mode.
+    "thermal_display_edge_strength": 0.18,
+    "thermal_detect_use_anti_glare": False,  # default off; glare_heavy preset may enable
+    "nir_enhancer_detail_strength": 0.16,
+    "nir_enhancer_clahe_clip_scale": 1.0,  # scales CLAHE clipLimit (very_dark/dark/medium)
+    # Guided filter: off by default — adds ~3–5 ms/frame in fusion when enabled.
     # Enable only when opencv-contrib (ximgproc) is installed and cross-sensor denoising
     # is needed. When False, main.py passes thermal_guide=None to nir_enhancer.process().
     "nir_guided_filter_enable": False,
-    "thermal_display_agc_low_pct": 1.5,  # tăng tương phản thermal hiển thị
+    "thermal_display_agc_low_pct": 1.5,  # boosts thermal display contrast
     "thermal_display_agc_high_pct": 99.2,
-    "thermal_heatmap_agc_low_pct": 1.0,  # tăng dynamic range heatmap overlay
-    "thermal_heatmap_agc_high_pct": 99.5,
     "perf_glare_lite": True,
     "perf_jerk_lite": True,
     "perf_report_interval": 180,
     "perf_benchmark_samples": 24,
-    # --- Mục 4: tối ưu có thể bật ngay ---
+    # --- Optimizations safe to enable immediately ---
     "opencv_num_threads": 4,
     "opencv_disable_opencl": True,
     "nir_capture_fps": 60.0,
@@ -98,7 +128,7 @@ CONFIG: Dict[str, Any] = {
     "skip_thermal_reprocess_when_same_timestamp": True,
     "pause_thermal_capture_when_imx_only": True,
     "pause_nir_capture_when_thermal_only": False,
-    # Phase-1 features (detection-only)
+    # Thermal blob / sector alert features (detection-only HUD)
     "feature_e1_enable": True,
     "feature_e1_detect_interval": 2,
     "feature_e1_local_kernel": 5,
@@ -109,13 +139,14 @@ CONFIG: Dict[str, Any] = {
     "feature_alert_enable": False,
     "feature_sector_center_deg": 6.0,
     "feature_sector_hold_frames": 8,
-    # ── Lean pipeline flags (CLI args merge ở đây, default = giữ behavior hiện tại) ──
-    # Các cờ này thường False; bị ghi đè bởi --pipeline lean / --no-lk / --no-e1 / --no-mad.
-    "lean_disable_lk": False,   # tắt LK optical flow (~2ms/frame, chỉ dùng cho ML Phase 3+)
-    "lean_disable_e1": False,   # tắt E1 anomaly detector (Laplacian z-score blobs)
-    "lean_disable_mad": False,  # tắt MAD anomaly detector (robust temporal integrator)
+    # ── Lean pipeline flags (CLI merges here; defaults preserve full pipeline) ──
+    # Overridden by --pipeline lean / --no-lk / --no-e1 / --no-mad.
+    "lean_disable_lk": False,   # disables LK optical flow (~2 ms/frame; ML features only)
+    "lean_disable_e1": False,   # disables E1 anomaly detector (Laplacian z-score blobs)
+    "lean_disable_mad": False,  # disables MAD anomaly detector (temporal integrator)
     # [ENV] Adaptive environment presets
-    "env_mode": "off",  # off | manual | auto_rule
+    # RPi field / P3-B: use auto_rule + ML inference so bucket dispatch + session JSON reflect real ENV.
+    "env_mode": "auto_rule",  # off | manual | auto_rule
     "env_manual_preset": "default",
     "env_fallback_preset": "default",
     "env_hysteresis_frames": 18,
@@ -126,32 +157,52 @@ CONFIG: Dict[str, Any] = {
     # Thermal temporal smoothing. 0.78 was too slow to respond at 9 fps (time-constant ~500 ms).
     # Reduced to 0.72 (time-constant ~360 ms): still smooth but more responsive to moving objects.
     "thermal_3dnr_alpha": 0.72,
-    # Sau 3DNR, chỉ nhánh enhanced (AGC/EE) — không dùng cho detect_src / heat_map / fg_mask.
-    "thermal_bilateral_display_enable": True,
+    # After 3DNR, only the enhanced branch (AGC/EE) — not used for detect_src / heat_map / fg_mask.
+    # Off on RPi: ``bilateralFilter`` on 80×62 is a measurable chunk of ``thermal_proc``.
+    "thermal_bilateral_display_enable": False,
     "thermal_bilateral_d": 5,
     "thermal_bilateral_sigma_color": 15.0,
     "thermal_bilateral_sigma_space": 5.0,
-    # Heatmap upscale lên thermal_size trong fusion (JET overlay): cubic mượt hơn linear.
-    "fusion_heatmap_interpolation": "cubic",  # "linear" | "cubic"
-    # ENV auto_rule: chạy ít hơn → giảm tải song song với glare/jerk (mặc định trước đây = 10).
+    # Foreground mask: if morph-cleaned FG covers more than this fraction of 80×62, mask is zeroed.
+    # 0.8 allows large hands without killing overlay (legacy 0.5 in code default was stricter).
+    "thermal_fg_max_ratio": 0.8,
+    # False-color LUT for thermal + fusion heatmap: numpy index into a precomputed table (no applyColorMap).
+    # 32|64|128|256 — lower reduces work slightly and can add mild banding.
+    "thermal_colormap_levels": 256,
+    # Heatmap upscale: linear is cheaper than cubic (fusion overlay).
+    "fusion_heatmap_interpolation": "linear",  # "linear" | "cubic" | "nearest"
+    # Tighter, cheaper mask softening than legacy 15×15 @ sigma 4.
+    "fusion_mask_blur_ksize": 9,
+    "fusion_mask_blur_sigma": 2.0,
+    # Skip a second edge-enhance on the heatmap before colormap (saves a Laplacian on small map).
+    "fusion_skip_heatmap_display_edge_enhance": True,
+    # HybridNIREnhancer: recompute dark/bright/weight only every N frames.
+    "nir_hybrid_update_rate": 10,
+    # Stabilization before Tier-S grading. ``off`` = passthrough (fastest; no handheld smoothing).
+    "display_shake_mode": "off",  # off | blend | shift
+    # Tier S3 NIR highlight temporal IIR. When False, skips one full-frame addWeighted when active.
+    "display_temporal_glare_enable": True,
+    # ENV auto_rule: run less often to reduce load alongside glare/jerk (legacy default was 10).
     "env_classification_interval": 15,
-    # ── ML / ENV classifier (Phase 3A.7 — wired in main.py after offline pipeline validates) ──
-    # Disabled by default; set ML_LOG_ENABLED=True to start logging feature records.
-    # Do NOT enable until validate_schema.py PASS on sample JSONL (see legacy/OFFLINE_ML_PLAN.md).
+    # ── ML / ENV classifier (wired from main.py after offline schema validation) ──
+    # Heavy: every-N-frame feature JSONL on SD; leave off unless collecting training features on-device.
     "ML_LOG_ENABLED": False,
+    # P2-A / P3-B: BRISQUE means per optical bucket in session_*.json (1/30 frames).
+    # Requires models/brisque/brisque_model_live.yml + brisque_range_live.yml (rsync or OpenCV extras).
+    "iqa_logging_enabled": False,
     "ML_LOG_DIR": "logs/ml",
     "ML_LOG_INTERVAL": 5,    # log one feature record every N frames
-    "ML_MODEL_PATH": None,   # str path to models/production/env_classifier.joblib, or None
-    # ── ML runtime inference (Phase 3C.6 — observe-only; does NOT influence preset selection) ──
-    # Predictions are written to HUD (debug only) and JSONL, but env_presets remains rule-driven.
-    # Override via env vars: ML_INFERENCE_ENABLED=1 and ML_MODEL_PATH=<path>.
-    # Requires ML_MODEL_PATH to be set; silently stays disabled if model file is missing.
-    "ML_INFERENCE_ENABLED": False,
+    # Default: Phase 1 retrain (TimeSeriesSplit CV + isotonic calibration). Override with env ML_MODEL_PATH.
+    "ML_MODEL_PATH": "models/production/env_classifier.joblib",
+    # ── ML runtime inference (drives auto_rule with rule fallback when conf < threshold) ──
+    # Set ML_MODEL_PATH to a .joblib on the Pi (file is gitignored — rsync separately).
+    # Env override: ML_INFERENCE_ENABLED=1|0, ML_MODEL_PATH=...
+    "ML_INFERENCE_ENABLED": True,
     "ML_INFERENCE_INTERVAL": 15,  # run inference every N frames (decoupled from ML_LOG_INTERVAL)
-    # ── ML routing (Phase 3D — bucket dispatch) ──────────────────────────────
+    # ── ML routing (NIR optical bucket dispatch) ─────────────────────────────
     "ml_confidence_threshold": 0.62,         # primary: minimum top-1 confidence to use ML label
     "ml_secondary_confidence_threshold": 0.20,  # secondary: minimum top-2 confidence for compositor hint; below this, top-2 is treated as noise
-    # ── ML posterior EMA (Task 4) ─────────────────────────────────────────────
+    # ── ML posterior EMA (smooths per-class probabilities before MLTop2) ─────
     # Smooths the full per-class probability vector before deriving MLTop2.
     # alpha=1.0 disables EMA (passthrough). Resolved via ENV_CLASS_TO_INT in MLInferenceThread.
     "ml_posterior_ema_alpha": 0.55,
@@ -160,29 +211,63 @@ CONFIG: Dict[str, Any] = {
     "fog_dehaze_omega": 0.85,    # Bucket D: DCP transmission factor (0.5–0.95)
     "rain_median_frames": 3,     # Bucket E: temporal median window size
     "experiment": {
-        "scenario_type": "unspecified",
-        "environment": "unspecified",
+        "scenario_type": "field_session",
+        "environment": "rpi4",
         "lighting_level": "unspecified",
         "operator_id": "",
-        "build_label": "fusion_live_optimized",
-        "notes_short": "",
+        "build_label": "rpi_p3b",
+        "notes_short": "rsync deploy; set operator_id/notes before run",
     },
+}
+
+# Merged over ``CONFIG`` (shallow) when ``rpi_throughput`` is True in ``main``.
+RPI_THROUGHPUT_DEFAULTS: Dict[str, Any] = {
+    "stream_skew_compute_enable": False,
+    "hud_bearing_enabled": False,
+    "display_grade_mode": "luma_only",
+    "thermal_display_glare_suppression": False,
+    "thermal_display_edge_strength": 0.10,
+    "nir_optical_lite": True,
+    "display_temporal_glare_enable": False,
+    "lean_disable_lk": True,
+    "lean_disable_e1": True,
+    "lean_disable_mad": True,
+    # ML stays on; widen interval slightly if needed on device.
+    "ML_INFERENCE_INTERVAL": 20,
+}
+
+# Merged in ``main`` when ``rpi_throughput_max`` is True (after :data:`RPI_THROUGHPUT_DEFAULTS` if
+# ``rpi_throughput`` is also set — order: throughput base, then max overlay).
+RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
+    "framecache_small_max_side": 96,
+    # Mask softening: ksize < 3 skips GaussianBlur on fg mask in fusion.
+    "fusion_mask_blur_ksize": 0,
+    "fusion_mask_blur_sigma": 0.0,
+    "fusion_heatmap_interpolation": "nearest",
+    "nir_hybrid_update_rate": 20,
+    "nir_enhancer_detail_strength": 0.0,
+    "nir_enhancer_patch_size": 3,
+    "thermal_display_edge_strength": 0.0,
+    "env_classification_interval": 30,
+    "ML_INFERENCE_INTERVAL": 30,
+    "thermal_colormap_levels": 64,
 }
 
 
 def _opt_log(enabled: bool, msg: str) -> None:
+    """Print a debug line when ``cfg['debug']`` is true (called from ``main``)."""
     if enabled:
         print(f"[opt] {msg}")
 
 
 def _configure_opencv_runtime(cfg: Dict[str, Any]) -> None:
-    """Tối ưu runtime OpenCV.
+    """Apply OpenCV threading and OpenCL settings from ``CONFIG``.
 
-    ``opencv_num_threads > 0`` → ``cv.setNumThreads(n)`` để các op TBB/OpenMP
-    dùng rõ ràng tới N lõi trên Pi 4.
+    When ``opencv_num_threads > 0``, calls ``cv.setNumThreads(n)`` so TBB/OpenMP
+    uses a fixed core count on Raspberry Pi 4.
 
-    ``opencv_disable_opencl`` (mặc định True): tắt OpenCL — VideoCore không có
-    OpenCL compute chuẩn cho cv; tránh overhead kiểm tra thiết bị mỗi lần gọi.
+    When ``opencv_disable_opencl`` is True (default), disables OpenCL — VideoCore
+    lacks standard OpenCL for OpenCV; avoids per-call device probe overhead.
     """
     import cv2 as cv
     n = int(cfg.get("opencv_num_threads", 4))
@@ -196,7 +281,11 @@ def _configure_opencv_runtime(cfg: Dict[str, Any]) -> None:
 
 
 def resolve_optimization_profile(profile: str, haze_preset: bool, profiles_enabled: bool) -> Dict[str, Any]:
-    """Resolve opt profile dict from profile name, haze_preset flag, and enabled flag."""
+    """Return display and sensor tuning dict for the named profile.
+
+    Used by ``main`` to seed ``opt_cfg_base`` before ENV presets merge overrides.
+    When ``profiles_enabled`` is False, the baseline profile is always used.
+    """
     baseline: Dict[str, Any] = {
         "name": "baseline",
         "nir_high_pct": 95.0,
@@ -210,7 +299,7 @@ def resolve_optimization_profile(profile: str, haze_preset: bool, profiles_enabl
         "temporal_prev_weight": float(TIER_S_GLARE_TEMPORAL_PREV_WEIGHT),
         "fusion_alpha_boost": 0.0,
         "thermal_floor": 2.0,
-        "thermal_fg_threshold": 18.0,
+        "thermal_fg_threshold": 16.0,
         "thermal_edge_strength": 0.2,
         "thermal_agc_low_pct": 2.0,
         "thermal_agc_high_pct": 98.0,
@@ -259,7 +348,7 @@ def resolve_optimization_profile(profile: str, haze_preset: bool, profiles_enabl
             {
                 "fusion_alpha_boost": 0.12,
                 "thermal_floor": 4.0,
-                "thermal_fg_threshold": 20.0,
+                "thermal_fg_threshold": 18.0,
                 "thermal_edge_strength": 0.14,
                 "thermal_agc_low_pct": 1.0,
                 "thermal_agc_high_pct": 96.0,

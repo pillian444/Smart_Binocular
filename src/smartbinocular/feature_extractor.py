@@ -1,11 +1,15 @@
-"""feature_extractor.py — Optical-first feature extraction for ENV classification.
+"""Optical-first per-frame features for environment classification and ML logging.
+
+``main`` and offline tools build :class:`~smartbinocular.feature_schema.FeatureRecord`
+instances via :class:`FeatureExtractor` and :class:`~smartbinocular.utils.FrameCache`.
 
 Design constraints:
   - Pure optical path; no import from hardware.py or thermal_pipeline.py.
   - Shared between offline pipeline (Mac) and runtime (RPi).
   - Thermal features use simple stats from raw thermal_80 array when available.
-    Runtime integration (Phase 3C / main.py wiring) may override thm_* fields
-    with pre-computed ThermalProcessor outputs for better Kalman-BG alignment.
+    Runtime integration in ``main`` may override ``thm_*`` fields with
+    pre-computed :class:`~smartbinocular.thermal_pipeline.ThermalProcessor` outputs
+    for better background alignment.
   - C7: Motion and temporal features are computed only when has_motion/has_temporal
     is explicitly asserted True by the caller (video sequences only).
   - C8: No zero-imputation; missing optional features remain None.
@@ -73,7 +77,7 @@ def _thermal_stats(
 
     thermal_raw: uint8 or float32 array from sensor (e.g., 80×62).
     These are simple offline-compatible stats; runtime may use ThermalProcessor
-    outputs instead after Phase 3A.7 wiring.
+    outputs instead when the live pipeline supplies them.
     """
     t = thermal_raw.astype(np.float32).flatten()
     mean = float(t.mean())

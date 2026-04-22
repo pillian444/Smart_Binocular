@@ -1,4 +1,11 @@
-"""hardware.py — Hardware capture threads, homography loading, capture directory management."""
+"""
+Raspberry Pi sensor I/O and calibration assets for the live pipeline.
+
+:class:`ThermalCapture` and :class:`NIRCapture` run as daemon threads feeding
+``main``. :func:`load_homography` reads the warp from packaged JSON; when the
+vendor ``senxor`` package is missing, :mod:`smartbinocular.mi48_driver` supplies
+a compatible MI48 shim.
+"""
 
 from __future__ import annotations
 
@@ -44,6 +51,48 @@ MI48_SPI_CS_DELAY = 0.0001
 SPI_XFER_SIZE_BYTES = 160
 THERMAL_COLORMAP = getattr(cv, "COLORMAP_TURBO", cv.COLORMAP_JET)
 
+# Precomputed BGR tables for thermal / fusion heatmap false-color (avoids per-frame applyColorMap).
+# Built once per distinct ``levels`` (32|64|128|256); fewer levels = slightly cheaper + mild banding.
+_THERMAL_CMAP_LUT_BGR: Dict[int, np.ndarray] = {}
+
+
+def _build_thermal_cmap_lut_bgr(levels: int) -> np.ndarray:
+    levels = int(levels)
+    if levels not in (32, 64, 128, 256):
+        levels = 256
+    idx = np.linspace(0, 255, levels, dtype=np.uint8)
+    strip = cv.applyColorMap(idx.reshape(levels, 1), THERMAL_COLORMAP)
+    return np.ascontiguousarray(strip.reshape(levels, 3))
+
+
+def get_thermal_colormap_lut_bgr(levels: int = 256) -> np.ndarray:
+    """Return a ``(L, 3)`` uint8 BGR table for :data:`THERMAL_COLORMAP` (cached)."""
+    levels = int(levels)
+    if levels not in (32, 64, 128, 256):
+        levels = 256
+    if levels not in _THERMAL_CMAP_LUT_BGR:
+        _THERMAL_CMAP_LUT_BGR[levels] = _build_thermal_cmap_lut_bgr(levels)
+    return _THERMAL_CMAP_LUT_BGR[levels]
+
+
+def gray_to_thermal_bgr(gray_u8: np.ndarray, levels: int = 256) -> np.ndarray:
+    """Map a single-channel uint8 thermal or heatmap image to BGR via LUT (numpy index; no applyColorMap).
+
+    ``levels`` must be 32, 64, 128, or 256; invalid values default to 256.
+    """
+    if gray_u8.dtype != np.uint8:
+        gray_u8 = np.clip(gray_u8, 0, 255).astype(np.uint8, copy=False)
+    L = int(levels)
+    if L not in (32, 64, 128, 256):
+        L = 256
+    lut = get_thermal_colormap_lut_bgr(L)
+    if L == 256:
+        return lut[gray_u8]
+    # bins 0..L-1
+    q = (gray_u8.astype(np.uint16) * (L - 1) // 255).astype(np.uint8, copy=False)
+    return lut[q]
+
+
 # ── Hardware imports guard ────────────────────────────────────────────────────
 try:
     from smbus import SMBus
@@ -55,7 +104,7 @@ try:
 except (ImportError, AttributeError) as e:
     err = str(e).lower()
     if "numpy" in err or "_array_api" in err or "multiarray" in err or "numpy.core" in err:
-        print("NumPy 2.x incompatible. Fix: pip3 install 'numpy<2'")
+        print("NumPy 2.x is incompatible with this stack. Fix: pip3 install 'numpy<2'")
         sys.exit(1)
     _HAS_HARDWARE = False
     SMBus = SpiDev = DigitalInputDevice = DigitalOutputDevice = Picamera2 = None
@@ -70,7 +119,7 @@ def bearing_hv_deg_from_uv(
     fov_h_deg: float,
     fov_v_deg: float,
 ) -> tuple:
-    """Góc lệch (độ) từ tâm quang học tới pixel (u,v) — pinhole, FOV toàn khung (Tier S1 / A1)."""
+    """Horizontal and vertical bearing (degrees) from optical center to pixel (u,v); Tier S1 / A1 HUD."""
     cx = (w - 1) * 0.5
     cy = (h - 1) * 0.5
     fh = math.radians(float(fov_h_deg)) * 0.5
@@ -83,6 +132,7 @@ def bearing_hv_deg_from_uv(
 
 
 def sector_from_bearing_deg(bearing_h_deg: float, center_half_width_deg: float = 6.0) -> str:
+    """Map horizontal bearing to LEFT / CENTER / RIGHT for sector alerts."""
     if bearing_h_deg < -abs(center_half_width_deg):
         return "LEFT"
     if bearing_h_deg > abs(center_half_width_deg):
@@ -91,12 +141,14 @@ def sector_from_bearing_deg(bearing_h_deg: float, center_half_width_deg: float =
 
 
 class ThermalCapture(threading.Thread):
-    """MI48 qua SPI/I2C — không qua V4L2; ``last_mono`` đổi mỗi khi có mẫu nhiệt mới.
+    """Background MI48 reader over SPI/I2C (not V4L2).
 
-    ``set_idle(True)``: không gọi ``wait_for_active``/read — chỉ sleep.
+    ``last_mono`` updates on each fresh thermal sample. :meth:`set_idle` skips
+    blocking reads so ``main`` can pause the sensor in IMX-only mode.
     """
 
     def __init__(self, flip_h: bool = False, blur_ksize: int = 3):
+        """Optionally mirror horizontally and apply odd Gaussian blur kernel on raw frames."""
         super().__init__(daemon=True)
         self.latest = None
         self.last_mono: Optional[float] = None
@@ -112,6 +164,7 @@ class ThermalCapture(threading.Thread):
         self.blur_ksize = k
 
     def run(self):
+        """Bring up MI48, stream frames into ``latest`` until :meth:`stop`."""
         if not _HAS_HARDWARE:
             log.warning("ThermalCapture: no hardware — thread exiting immediately.")
             return
@@ -216,30 +269,35 @@ class ThermalCapture(threading.Thread):
         log.info("ThermalCapture: thread exited after %d frames", _frame_count)
 
     def get_latest(self) -> Optional[np.ndarray]:
+        """Thread-safe copy of the latest thermal frame, or None if not ready."""
         with self.lock:
             return self.latest.copy() if self.latest is not None else None
 
     def get_last_mono(self) -> Optional[float]:
+        """Monotonic timestamp of the last successful thermal read (skew / dedup)."""
         with self.lock:
             return self.last_mono
 
     def set_idle(self, idle: bool) -> None:
+        """When True, the capture loop sleeps instead of reading the sensor."""
         if self._idle == idle:
             return
         self._idle = idle
 
     def stop(self):
+        """Request thread exit; the run loop closes MI48 on the way out."""
         self.running = False
 
 
 class NIRCapture(threading.Thread):
-    """CSI camera qua Picamera2 → stack libcamera + ISP.
+    """Picamera2 CSI capture (libcamera + ISP) at 640×480 RGB888.
 
-    ``nir_capture_fps`` điều khiển ``controls["FrameRate"]``.
-    ``set_idle(True)``: không gọi ``capture_array`` — chỉ sleep.
+    ``nir_fps`` maps to ``controls["FrameRate"]``. :meth:`set_idle` skips
+    ``capture_array`` so thermal-only mode can pause NIR when configured.
     """
 
     def __init__(self, no_rgb2bgr: bool = True, nir_fps: float = 60.0):
+        """``no_rgb2bgr`` keeps RGB order when True; False converts to BGR for OpenCV."""
         super().__init__(daemon=True)
         self.latest = None
         self.last_mono: Optional[float] = None
@@ -251,6 +309,7 @@ class NIRCapture(threading.Thread):
         self.nir_fps = float(np.clip(nir_fps, 5.0, 120.0))
 
     def run(self):
+        """Configure Picamera2 preview stream and copy frames into ``latest``."""
         if not _HAS_HARDWARE:
             return
         self.camera = Picamera2()
@@ -284,30 +343,35 @@ class NIRCapture(threading.Thread):
                     self.last_mono = time.monotonic()
             except Exception as e:
                 if self.running:
-                    print("NIR error:", e)
+                    print(f"NIR capture error: {e}")
         try:
             self.camera.stop()
         except Exception:
             pass
 
     def get_latest(self) -> Optional[np.ndarray]:
+        """Thread-safe copy of the latest NIR BGR frame."""
         with self.lock:
             return self.latest.copy() if self.latest is not None else None
 
     def get_last_mono(self) -> Optional[float]:
+        """Monotonic timestamp of the last NIR frame (stream skew vs thermal)."""
         with self.lock:
             return self.last_mono
 
     def set_idle(self, idle: bool) -> None:
+        """When True, skip ``capture_array`` and sleep in the loop."""
         if self._idle == idle:
             return
         self._idle = idle
 
     def stop(self):
+        """Stop the thread; attempts to stop Picamera2 cleanly."""
         self.running = False
 
 
 def load_homography(path: str) -> tuple:
+    """Load ``H``, thermal/NIR sizes, and optional FOV metadata from calibration JSON."""
     with open(path) as f:
         data = json.load(f)
     H = np.array(data["homography"], dtype=np.float32)
@@ -323,9 +387,9 @@ def load_homography(path: str) -> tuple:
 
 
 def ensure_fusion_capture_dirs() -> Tuple[str, str]:
-    """Trả về ``(save_dir, metrics_dir)`` — thư mục ghi được ảnh + JSON metrics.
+    """Return ``(save_dir, metrics_dir)`` that are writable for PNG/JSON output.
 
-    Thử ``./fusion_captures`` trước, nếu không ghi được thì ``~/fusion_captures``.
+    Tries ``./fusion_captures`` first, then ``~/fusion_captures`` if cwd is not writable.
     """
     metrics_name = "metrics"
     candidates: List[str] = [os.path.join(os.getcwd(), "fusion_captures")]
@@ -343,15 +407,15 @@ def ensure_fusion_capture_dirs() -> Tuple[str, str]:
                 f.write("ok")
             os.remove(probe)
             if base != candidates[0]:
-                print(f"[fusion] Lưu fusion_captures tại (cwd không ghi được): {base}")
+                print(f"[fusion] Using fusion_captures under home (current directory not writable): {base}")
             return base, md
         except OSError as e:
             last_err = e
             continue
 
     raise PermissionError(
-        "Không tạo/ghi được fusion_captures (đã thử cwd và ~). "
-        f"Kiểm tra quyền thư mục hoặc chạy từ Desktop/home. Lỗi: {last_err}"
+        "Cannot create or write fusion_captures (tried cwd and home). "
+        f"Check directory permissions or run from a writable location. Last error: {last_err}"
     ) from last_err
 
 
@@ -360,14 +424,14 @@ def _capture_hardware_idle_flags(
     mode_switch_pending: Optional[str],
     cfg: Dict[str, Any],
 ) -> Tuple[bool, bool]:
-    """Trả về ``(thermal_idle, nir_idle)``.
+    """Return ``(thermal_idle, nir_idle)`` flags for power/CPU saving.
 
-    - Mode 1 (imx): chỉ cần NIR → thermal có thể idle.
-    - Mode 2 (thermal): chỉ cần thermal → NIR có thể idle nếu pause flag và không cần NIR cho ENV.
-    - Mode 3 (fusion): cả hai luôn bật.
-    - Trong transition: luôn bật sensor cần cho mode đích.
+    - IMX mode: thermal may idle if ``pause_thermal_capture_when_imx_only``.
+    - Thermal mode: NIR may idle if ``pause_nir_capture_when_thermal_only`` unless ENV auto_rule needs NIR.
+    - Fusion: both streams stay active.
+    - During pending mode switch: keep sensors needed for the target mode awake.
 
-    ``env_mode == auto_rule`` bắt buộc lấy NIR → không idle NIR ở mode thermal.
+    When ``env_mode == auto_rule``, NIR never idles in thermal-only mode (features require NIR).
     """
     pause_th = bool(cfg.get("pause_thermal_capture_when_imx_only", True))
     pause_nir = bool(cfg.get("pause_nir_capture_when_thermal_only", False))

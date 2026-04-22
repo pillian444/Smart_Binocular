@@ -1,4 +1,8 @@
-"""feature_schema.py — Feature sets, FeatureRecord dataclass, and ENV class taxonomy.
+"""Feature sets, :class:`FeatureRecord`, and ENV class taxonomy for ML and logging.
+
+Consumed by ``feature_extractor``, ``ml_inference.EnvClassifier``, and ``main`` when
+building JSONL training or inference records. Feature names must stay in sync with
+offline training code.
 
 CONSTRAINTS enforced here (from legacy/OFFLINE_ML_PLAN.md):
   C7  — No temporal feature simulation from still images.
@@ -96,6 +100,14 @@ FEATURE_SET_RUNTIME_ONLY: List[str] = [
 FEATURE_SET_OPTICAL_ONLY: List[str] = list(FEATURE_SET_CORE)
 # 12 features. Source: any RGB/NIR image, with or without thermal.
 # → PRIMARY PRODUCTION model. Works on ALL hardware configs.
+
+FEATURE_SET_OPTICAL_9: List[str] = [
+    f for f in FEATURE_SET_CORE
+    if f not in {"hour_of_day_sin", "hour_of_day_cos", "prev_env_class"}
+]
+# 9 features. Drops the three zero-importance temporal/context features from FEATURE_SET_CORE.
+# → ABLATION only: compare against FEATURE_SET_OPTICAL_ONLY to document feature selection.
+#   DO NOT deploy: 9-feature bundles fail EnvClassifier.feature_set validation.
 
 FEATURE_SET_OPTICAL_THERMAL: List[str] = list(FEATURE_SET_CORE + FEATURE_SET_THERMAL)
 # 17 features. Source: NIR+LWIR (RPi field sessions) or rgb+lwir (KAIST ablation).

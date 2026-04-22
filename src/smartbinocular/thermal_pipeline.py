@@ -1,4 +1,10 @@
-"""thermal_pipeline.py — Thermal processing pipeline: 3DNR, BG model, anti-glare, ThermalProcessor, E1 detector."""
+"""
+Low-level thermal processing for ``main``: 3DNR, background model, heat maps,
+and optional anomaly detectors.
+
+:class:`ThermalProcessor` is the primary entry from the frame loop; detector
+classes support HUD overlays in thermal and fusion modes.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +30,7 @@ def thermal_glare_hud_should_apply(
     saturate_at: float = 252.0,
     min_max_u8: float = 253.0,
 ) -> bool:
-    """HUD GLARE thermal: chỉ khi đuôi histogram rất cao *và* có pixel gần bão hòa."""
+    """True for thermal HUD GLARE when the high tail is hot and near-saturation pixels exist."""
     f = frame_u8.astype(np.float32)
     p_hi = float(np.percentile(f, high_pct))
     mx = float(np.max(f))
@@ -45,7 +51,7 @@ def thermal_anti_glare(
     saturate_at: float = 240.0,
     gamma: float = 0.74,
 ) -> np.ndarray:
-    """C4 thermal: gamma trên pixel; không đổi geometry."""
+    """Per-pixel gamma compression on thermal uint8 (geometry unchanged)."""
     if not thermal_highlight_need_compress(frame_u8, high_pct, saturate_at):
         return frame_u8
     f = frame_u8.astype(np.float32)
@@ -54,7 +60,7 @@ def thermal_anti_glare(
 
 
 def thermal_agc(frame: np.ndarray, low_pct: float = 2.0, high_pct: float = 98.0) -> np.ndarray:
-    """AGC: percentile stretch ra 0–255."""
+    """Automatic gain: percentile stretch to 0–255."""
     f = frame.astype(np.float32)
     lo = np.percentile(f, low_pct)
     hi = np.percentile(f, high_pct)
@@ -64,19 +70,21 @@ def thermal_agc(frame: np.ndarray, low_pct: float = 2.0, high_pct: float = 98.0)
 
 
 def thermal_edge_enhance(frame: np.ndarray, strength: float = 0.2) -> np.ndarray:
-    """Laplacian edge enhance cho thermal."""
+    """Light Laplacian edge enhancement on thermal grayscale."""
     lap = cv.Laplacian(frame.astype(np.float32), cv.CV_32F, ksize=3)
     return np.clip(frame.astype(np.float32) + strength * np.abs(lap), 0, 255).astype(np.uint8)
 
 
 class ThermalTemporalFilter:
-    """3DNR EMA: giảm nhiễu theo thời gian, rất rẻ trên 80x62."""
+    """Temporal EMA denoise (3DNR-style) on small thermal frames."""
 
     def __init__(self, alpha: float = 0.65):
+        """``alpha`` weights the current frame in the EMA blend."""
         self.alpha = alpha
         self.ema = None
 
     def process(self, frame: np.ndarray) -> np.ndarray:
+        """Blend ``frame`` with the running EMA; return uint8 clipped output."""
         f = frame.astype(np.float32)
         if self.ema is None:
             self.ema = f.copy()
@@ -86,10 +94,13 @@ class ThermalTemporalFilter:
 
 
 class ThermalBackgroundModel:
-    """Cold frame background: trung bình N frame warmup, cập nhật chậm.
-    Trả về heat_map liên tục (float32, không binary) để hiện gradient."""
+    """Legacy cold-frame background: warmup average then slow adaptation.
+
+    Produces a continuous heat map (float32) for gradient visualization.
+    """
 
     def __init__(self, warmup_frames: int = 40, adaptive_rate: float = 0.005):
+        """``warmup_frames`` buffers median background; ``adaptive_rate`` controls drift."""
         self.warmup_frames = warmup_frames
         self.adaptive_rate = adaptive_rate
         self.cold_frame = None
@@ -110,7 +121,7 @@ class ThermalBackgroundModel:
             self.cold_frame = (1 - self.adaptive_rate) * self.cold_frame + self.adaptive_rate * f
 
     def get_heat_map(self, frame: np.ndarray, floor: float = 3.0) -> Optional[np.ndarray]:
-        """Trả về heat map liên tục (0–255). floor = bỏ nhiễu nhỏ hơn ngưỡng."""
+        """Continuous heat map 0–255; ``floor`` suppresses small background residuals."""
         if not self.is_ready:
             return None
         diff = frame.astype(np.float32) - self.cold_frame
@@ -130,7 +141,7 @@ class ThermalBackgroundModel:
         open_iterations: int = 2,
         close_iterations: int = 1,
     ) -> Optional[np.ndarray]:
-        """Mask nhị phân đã lọc nhiễu mạnh. Nếu foreground > max_fg_ratio thì coi như nhiễu → trả zeros."""
+        """Morph-cleaned binary mask; returns zeros if foreground covers more than ``max_fg_ratio``."""
         if not self.is_ready:
             return None
         diff = frame.astype(np.float32) - self.cold_frame
@@ -152,7 +163,7 @@ class ThermalBackgroundModel:
         return result
 
 
-# ─── Task 1.3: Kalman background model ───────────────────────────────────────
+# ─── Kalman background model (per-pixel 1D filter) ───────────────────────────
 
 class KalmanThermalBackground:
     """Per-pixel 1D Kalman filter for thermal background estimation.
@@ -244,18 +255,20 @@ class KalmanThermalBackground:
 
 
 class ThermalProcessor:
-    """Pipeline thermal hoàn chỉnh: 3DNR → BG model → heat map gradient → AGC → EE."""
+    """Full thermal stack: 3DNR → background → heat map / fg mask → detect branch + display branch."""
 
     def __init__(
         self,
         warmup: int = 40,
         anti_glare: bool = True,
         *,
+        display_anti_glare: bool = True,
         thermal_high_pct: float = 99.0,
         thermal_saturate_at: float = 240.0,
         thermal_gamma: float = 0.74,
         thermal_floor: float = 2.0,
         thermal_fg_threshold: float = 18.0,
+        thermal_fg_max_ratio: float = 0.8,
         thermal_edge_strength: float = 0.2,
         thermal_agc_low_pct: float = 2.0,
         thermal_agc_high_pct: float = 98.0,
@@ -271,14 +284,17 @@ class ThermalProcessor:
         bilateral_sigma_space: float = 5.0,
     ):
         self.temporal = ThermalTemporalFilter(alpha=float(thermal_3dnr_alpha))
-        # Task 1.3: Kalman replaces EMA background model — no warmup counter needed
+        # Kalman background replaces EMA cold-frame warmup — converges within a few frames.
         self.bg = KalmanThermalBackground(warmup_frames=warmup, adaptive_rate=0.005)
         self.anti_glare_enabled = anti_glare
+        # When False, skip per-pixel gamma on the AGC display path only (3DNR + edge still run).
+        self.display_anti_glare = bool(display_anti_glare)
         self.thermal_high_pct = float(thermal_high_pct)
         self.thermal_saturate_at = float(thermal_saturate_at)
         self.thermal_gamma = float(thermal_gamma)
         self.thermal_floor = float(thermal_floor)
         self.thermal_fg_threshold = float(thermal_fg_threshold)
+        self.thermal_fg_max_ratio = float(np.clip(thermal_fg_max_ratio, 0.05, 0.95))
         self.thermal_edge_strength = float(thermal_edge_strength)
         self.thermal_agc_low_pct = float(thermal_agc_low_pct)
         self.thermal_agc_high_pct = float(thermal_agc_high_pct)
@@ -302,13 +318,15 @@ class ThermalProcessor:
         thermal_extra: Optional[Dict[str, Any]] = None,
         thermal_3dnr_alpha: Optional[float] = None,
     ) -> None:
-        """[ENV] Cập nhật tham số thermal từ opt_cfg đã merge + extra; không reset BG model."""
+        """Apply merged ENV ``opt_cfg`` and preset extras without resetting the background model."""
         m = merged_opt_cfg
         self.thermal_high_pct = float(m["thermal_high_pct"])
         self.thermal_saturate_at = float(m["thermal_saturate_at"])
         self.thermal_gamma = float(m["thermal_gamma"])
         self.thermal_floor = float(m["thermal_floor"])
         self.thermal_fg_threshold = float(m["thermal_fg_threshold"])
+        if "thermal_fg_max_ratio" in m:
+            self.thermal_fg_max_ratio = float(np.clip(float(m["thermal_fg_max_ratio"]), 0.05, 0.95))
         self.thermal_edge_strength = float(m["thermal_edge_strength"])
         self.thermal_agc_low_pct = float(m["thermal_agc_low_pct"])
         self.thermal_agc_high_pct = float(m["thermal_agc_high_pct"])
@@ -319,8 +337,12 @@ class ThermalProcessor:
             self.detail_grad_threshold = float(max(0.0, float(te["thermal_detail_grad_threshold"])))
         if "thermal_detail_threshold_relax" in te:
             self.detail_threshold_relax = float(max(0.0, float(te["thermal_detail_threshold_relax"])))
-        # Mỗi lần apply ENV preset: mặc định False; chỉ glare_heavy truyền True trong thermal_extra.
+        # Default False each preset apply; glare_heavy may set True via thermal_extra.
         self.detect_use_anti_glare = bool(te.get("thermal_detect_use_anti_glare", False))
+        if "thermal_display_glare_suppression" in te:
+            self.display_anti_glare = bool(te["thermal_display_glare_suppression"])
+        if "thermal_fg_max_ratio" in te:
+            self.thermal_fg_max_ratio = float(np.clip(float(te["thermal_fg_max_ratio"]), 0.05, 0.95))
         if thermal_3dnr_alpha is not None:
             self.temporal.alpha = float(np.clip(float(thermal_3dnr_alpha), 0.35, 0.85))
 
@@ -351,14 +373,14 @@ class ThermalProcessor:
     def process(
         self, raw_frame: np.ndarray
     ) -> tuple:
-        """Returns (denoised, enhanced, heat_map, fg_mask).
+        """Return ``(denoised, enhanced, heat_map, fg_mask)``.
 
-        denoised: chỉ 3DNR (mode 7 style, mượt, ít nhiễu nền).
-        enhanced: (tùy chọn bilateral trên denoised) + AGC + EE — không ảnh hưởng heat/fg.
-        heat_map: gradient vùng nóng hơn nền (fusion).
-        fg_mask: mask nhị phân cho Surveillance.
+        - ``denoised``: 3DNR output only (smooth, low background noise).
+        - ``enhanced``: optional bilateral on denoised, then AGC + edge enhance (display path).
+        - ``heat_map``: hot-vs-background gradient for fusion overlay.
+        - ``fg_mask``: binary foreground for detection / warping.
 
-        Gọi một lần mỗi mẫu nhiệt mới khi skip_thermal_reprocess_when_same_timestamp bật.
+        Call once per new thermal sample when ``main`` does not reuse cached outputs.
         """
         denoised = self.temporal.process(raw_frame)
         self.bg.update(denoised)
@@ -419,7 +441,7 @@ class ThermalProcessor:
                 saturate_at=self.thermal_saturate_at,
                 gamma=self.thermal_gamma,
             )
-            if self.anti_glare_enabled
+            if self.anti_glare_enabled and self.display_anti_glare
             else agc
         )
         enhanced = thermal_edge_enhance(agc, strength=self.thermal_edge_strength)
@@ -428,6 +450,7 @@ class ThermalProcessor:
             d_for_detect,
             threshold=fg_threshold,
             min_area=12,
+            max_fg_ratio=self.thermal_fg_max_ratio,
             morph_kernel_size=morph_kernel,
             open_iterations=open_iters,
             close_iterations=close_iters,
@@ -531,7 +554,7 @@ class ThermalAnomalyDetectorLite:
         return cand, blobs
 
 
-# ─── Task 1.8: MAD anomaly detector ──────────────────────────────────────────
+# ─── MAD-based thermal anomaly detector (E1 upgrade path) ────────────────────
 
 class ThermalMADAnomalyDetector:
     """E1 upgrade: Median Absolute Deviation anomaly detection (Leys et al., 2013).

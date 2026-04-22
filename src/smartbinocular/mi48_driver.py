@@ -1,5 +1,8 @@
 """
-mi48_driver.py — Drop-in replacement for the senxor package.
+Drop-in replacement for the vendor ``senxor`` package when it is not installed.
+
+``hardware.ThermalCapture`` imports this module automatically on ImportError so the
+same MI48 SPI/I2C code paths run in development off-device.
 
 Implements the exact same public API that hardware.py uses:
   - SPI_Interface  (wraps spidev.SpiDev)

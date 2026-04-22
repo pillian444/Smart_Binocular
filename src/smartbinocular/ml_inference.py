@@ -1,6 +1,4 @@
-"""ml_inference.py — Runtime ML inference module for SmartBinocular.
-
-Phase 3C.6 — OBSERVE-ONLY wiring.
+"""Runtime environment-classifier inference (observe-only).
 
 This module provides:
   - MLTop2: immutable dataclass holding top-1 and top-2 class predictions.
@@ -9,10 +7,9 @@ This module provides:
   - MLInferenceThread: daemon thread that reads feature vectors from a queue,
     calls EnvClassifier.predict_top2_safe(), and posts results to MLSharedResult.
 
-INVARIANT: Nothing in this module touches EnvPresetController, preset tags,
-or any downstream env/display decision. The predictions are observed only
-(HUD debug text + JSONL fields). The ENV→preset mapping policy is a
-separate later phase.
+INVARIANT: Nothing here mutates :class:`~smartbinocular.env_presets.EnvPresetController`
+or display decisions. Predictions are for HUD debug text and JSONL only; rule-based
+ENV selection in ``main`` remains authoritative unless explicitly wired otherwise.
 """
 
 from __future__ import annotations
@@ -122,6 +119,29 @@ class EnvClassifier:
                 self._sklearn_version,
                 len(expected_fs),
             )
+
+            # P2-E: check SHA-256 against model_registry.json (warn-only — never blocks load)
+            try:
+                import hashlib as _hl, json as _json, os as _os, pathlib as _pl
+                _bundle_path = _pl.Path(self.model_path)
+                _reg_path = _bundle_path.parent.parent / "model_registry.json"
+                if _reg_path.is_file():
+                    with open(_reg_path) as _rf:
+                        _registry = _json.load(_rf)
+                    _expected = (_registry.get(_bundle_path.name) or {}).get("sha256")
+                    if _expected:
+                        with open(_bundle_path, "rb") as _mf:
+                            _actual = _hl.sha256(_mf.read()).hexdigest()
+                        if _actual != _expected:
+                            logger.warning(
+                                "[ML] SHA-256 mismatch for %s — expected %s…, got %s… "
+                                "(bundle may have been modified; inference continues)",
+                                _bundle_path.name, _expected[:12], _actual[:12],
+                            )
+                        else:
+                            logger.info("[ML] SHA-256 verified for %s", _bundle_path.name)
+            except Exception as _e:
+                logger.debug("[ML] SHA-256 registry check skipped: %s", _e)
 
         except FileNotFoundError:
             logger.warning("[ML] Model file not found: %s — inference disabled", self.model_path)
@@ -312,6 +332,11 @@ class MLSharedResult:
     get() never blocks: returns a default MLTop2 (all unknowns) before the
     first set(). The stored value is an immutable MLTop2, so readers always
     see a consistent snapshot without partial updates.
+
+    P2-D: also stores the latest epistemic variance (mean of per-class tree
+    variance across the RF ensemble).  Stored in a separate lock slot so that
+    the hot set() / get() path for MLTop2 is not serialized with the slower
+    epistemic update (which runs every inference interval).
     """
 
     _DEFAULT: MLTop2 = MLTop2(ENV_INT_UNKNOWN, 0.0, ENV_INT_UNKNOWN, 0.0)
@@ -319,6 +344,8 @@ class MLSharedResult:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._result: MLTop2 = self._DEFAULT
+        self._evar_lock = threading.Lock()
+        self._epistemic_var: Optional[float] = None
 
     def set(self, result: MLTop2) -> None:
         with self._lock:
@@ -327,6 +354,14 @@ class MLSharedResult:
     def get(self) -> MLTop2:
         with self._lock:
             return self._result
+
+    def set_epistemic_var(self, var: float) -> None:
+        with self._evar_lock:
+            self._epistemic_var = float(var)
+
+    def get_epistemic_var(self) -> Optional[float]:
+        with self._evar_lock:
+            return self._epistemic_var
 
 
 # ── MLInferenceThread ──────────────────────────────────────────────────────────
@@ -409,6 +444,25 @@ class MLInferenceThread(threading.Thread):
                         label_int_2=int(top2_cls),
                         proba_2=float(top2_p),
                     )
+                    # P2-D: epistemic variance — mean of per-class tree variance.
+                    # CalibratedClassifierCV path: calibrated_classifiers_[0].estimator.estimators_
+                    # Bare RF fallback: _rf.estimators_ directly.
+                    try:
+                        _rf = self._classifier._rf
+                        if hasattr(_rf, "calibrated_classifiers_"):
+                            _base_rf = _rf.calibrated_classifiers_[0].estimator
+                        else:
+                            _base_rf = _rf
+                        if hasattr(_base_rf, "estimators_") and len(_base_rf.estimators_) > 1:
+                            import numpy as _np
+                            _tree_probas = _np.array([
+                                t.predict_proba(vec.reshape(1, -1))[0]
+                                for t in _base_rf.estimators_
+                            ])  # shape (n_trees, n_classes)
+                            _evar = float(_np.mean(_np.var(_tree_probas, axis=0)))
+                            self._shared_result.set_epistemic_var(_evar)
+                    except Exception:  # noqa: BLE001
+                        pass  # epistemic variance is best-effort; never block inference
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("[ML] EMA inference error: %s", exc)
                     result = MLTop2(self._classifier.fallback_label, 0.0, ENV_INT_UNKNOWN, 0.0)

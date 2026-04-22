@@ -18,11 +18,12 @@ build/
 # ── Large local datasets (see data/README.md) ────────────────────────────────
 data/weather/
 data/thermal_optional/
+fusion_captures/
+
 
 # ── ML logs & artifacts (regenerate with offline_pipeline) ─────────────────────
 # No .gitkeep placeholders — dirs are created on first write; ignore content below.
-logs/ml/
-logs/debug/
+logs/
 
 # Model bundles (large; metrics *.json may still be tracked)
 models/**/*.joblib

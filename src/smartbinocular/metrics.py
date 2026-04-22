@@ -1,4 +1,10 @@
-"""metrics.py — Session metrics, run manifests, and experiment context for thesis logging."""
+"""
+Session-level metrics, capture-sidecar JSON schema, and run manifests.
+
+``main`` constructs :class:`ThesisRunMetrics`, calls :meth:`~ThesisRunMetrics.record_frame`
+each loop iteration, and writes ``session_*.json`` on exit. Run manifests are written
+once at startup beside capture metadata.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +26,7 @@ SCHEMA_VERSION = _METRICS_SCHEMA_VERSION
 
 
 def _metrics_write_json(path: str, data: Dict[str, Any]) -> None:
+    """Write ``data`` as UTF-8 JSON to ``path`` (internal helper)."""
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
@@ -29,10 +36,12 @@ write_metrics_json = _metrics_write_json
 
 
 def _metrics_mean(xs: List[float]) -> float:
+    """Arithmetic mean; empty input yields 0.0."""
     return float(sum(xs) / len(xs)) if xs else 0.0
 
 
 def _metrics_std_sample(xs: List[float]) -> float:
+    """Sample standard deviation (Bessel correction); n<2 yields 0.0."""
     n = len(xs)
     if n < 2:
         return 0.0
@@ -49,8 +58,10 @@ def metrics_write_run_manifest(
     display_size: tuple,
     fov_deg: tuple,
     tier_s_flags: Dict[str, Any],
+    model_path: Optional[str] = None,
     extra: Optional[Dict[str, Any]] = None,
 ) -> None:
+    """Emit a one-time run manifest (git rev, display FOV, Tier-S flags, optional model hash)."""
     import subprocess
 
     git_rev = None
@@ -82,14 +93,24 @@ def metrics_write_run_manifest(
         "git_revision": git_rev,
         "platform": platform.platform(),
     }
+
+    if model_path:
+        try:
+            import hashlib
+            with open(model_path, "rb") as _mf:
+                sha = hashlib.sha256(_mf.read()).hexdigest()[:16]
+            data["ml_model_sha256_short"] = sha
+        except (OSError, IOError):
+            data["ml_model_sha256_short"] = None
+
     if extra:
-        data["extra"] = extra
+        data.update(extra)
     _metrics_write_json(path, data)
 
 
 @dataclass
 class ThesisRunMetrics:
-    """Gom thống kê theo frame; ``finalize()`` xuất báo cáo phiên."""
+    """Accumulate per-frame counters and samples; :meth:`finalize` builds the session JSON."""
 
     session_id: str = ""
     homography_path: str = ""
@@ -104,6 +125,8 @@ class ThesisRunMetrics:
     t0: float = field(default_factory=time.perf_counter)
     frame_count: int = 0
     frames_by_mode: Dict[str, int] = field(default_factory=dict)
+    frames_by_env: Dict[str, int] = field(default_factory=dict)
+    frames_by_bucket: Dict[str, int] = field(default_factory=dict)
     fps_samples: deque = field(default_factory=lambda: deque(maxlen=900))
     nir_brightness_samples: deque = field(default_factory=lambda: deque(maxlen=2000))
     jerk_frames: int = 0
@@ -112,6 +135,12 @@ class ThesisRunMetrics:
     thermal_not_ready_frames: int = 0
     stream_skew_ms_samples: deque = field(default_factory=lambda: deque(maxlen=1200))
     skew_quality_counts: Dict[str, int] = field(default_factory=lambda: {"GOOD": 0, "DEGRADED": 0, "BAD": 0})
+    # Optional :class:`~smartbinocular.utils.StageProfiler` wired from ``main`` after construction.
+    stage_profiler: Optional[Any] = field(default=None, repr=False)
+    # BRISQUE per-bucket accumulators (sum, sum_sq, n) — O(1) memory
+    _brisque_sums: Dict[str, float] = field(default_factory=dict, repr=False)
+    _brisque_sum_sqs: Dict[str, float] = field(default_factory=dict, repr=False)
+    _brisque_ns: Dict[str, int] = field(default_factory=dict, repr=False)
 
     def record_frame(
         self,
@@ -126,9 +155,16 @@ class ThesisRunMetrics:
         thermal_is_ready: bool = True,
         stream_skew_ms: Optional[float] = None,
         skew_quality: Optional[str] = None,
+        env_class: Optional[str] = None,
+        optical_bucket: Optional[str] = None,
     ) -> None:
+        """Update running totals for HUD conditions, FPS samples, and ENV/bucket histograms."""
         self.frame_count += 1
         self.frames_by_mode[mode] = self.frames_by_mode.get(mode, 0) + 1
+        if env_class is not None:
+            self.frames_by_env[env_class] = self.frames_by_env.get(env_class, 0) + 1
+        if optical_bucket is not None:
+            self.frames_by_bucket[optical_bucket] = self.frames_by_bucket.get(optical_bucket, 0) + 1
         self.fps_samples.append(float(fps))
         if nir_brightness is not None:
             self.nir_brightness_samples.append(float(nir_brightness))
@@ -144,6 +180,12 @@ class ThesisRunMetrics:
             self.stream_skew_ms_samples.append(float(stream_skew_ms))
         if skew_quality in self.skew_quality_counts:
             self.skew_quality_counts[skew_quality] += 1
+
+    def record_brisque(self, bucket: str, score: float) -> None:
+        """Accumulate a BRISQUE no-reference quality score for ``bucket`` (subsampled in ``main``)."""
+        self._brisque_sums[bucket] = self._brisque_sums.get(bucket, 0.0) + score
+        self._brisque_sum_sqs[bucket] = self._brisque_sum_sqs.get(bucket, 0.0) + score * score
+        self._brisque_ns[bucket] = self._brisque_ns.get(bucket, 0) + 1
 
     def build_capture_meta(
         self,
@@ -166,6 +208,7 @@ class ThesisRunMetrics:
         stream_skew_ms: Optional[float] = None,
         skew_quality: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Build the dict written next to a saved PNG (also signed by ``CaptureIntegrityChain``)."""
         d: Dict[str, Any] = {
             "schema_version": _METRICS_SCHEMA_VERSION,
             "kind": "capture",
@@ -202,13 +245,14 @@ class ThesisRunMetrics:
         return d
 
     def finalize(self) -> Dict[str, Any]:
+        """Aggregate samples into the session summary dict (written on exit from ``main``)."""
         t1 = time.perf_counter()
         dur = t1 - self.t0
         fps_list = list(self.fps_samples)
         nir_list = list(self.nir_brightness_samples)
         n = max(1, self.frame_count)
         skew_list = list(self.stream_skew_ms_samples)
-        return {
+        result: Dict[str, Any] = {
             "schema_version": _METRICS_SCHEMA_VERSION,
             "kind": "session_summary",
             "software": "fusion_live_optimized",
@@ -217,6 +261,8 @@ class ThesisRunMetrics:
             "duration_wall_s": round(dur, 3),
             "frames_total": self.frame_count,
             "frames_by_mode": dict(self.frames_by_mode),
+            "frames_by_env": dict(self.frames_by_env),
+            "frames_by_bucket": dict(self.frames_by_bucket),
             "fps_mean": round(_metrics_mean(fps_list), 3) if fps_list else 0.0,
             "fps_std_sample": round(_metrics_std_sample(fps_list), 3) if fps_list else 0.0,
             "fps_sample_count": len(fps_list),
@@ -243,8 +289,28 @@ class ThesisRunMetrics:
             "optimization_config": self.optimization_config,
             "platform": platform.platform(),
         }
+        # Attach per-stage timing only when a profiler was wired from ``main``.
+        if self.stage_profiler is not None:
+            try:
+                result["stage_timing_ms"] = self.stage_profiler.stats()
+            except Exception:
+                pass
+        # BRISQUE per-bucket summary when any scores were recorded this session.
+        if self._brisque_ns:
+            brisque_out: Dict[str, Any] = {}
+            for b, bn in self._brisque_ns.items():
+                bmean = self._brisque_sums[b] / bn
+                bvar = max(0.0, self._brisque_sum_sqs[b] / bn - bmean * bmean)
+                brisque_out[b] = {
+                    "mean": round(bmean, 3),
+                    "std": round(bvar ** 0.5, 3),
+                    "n": bn,
+                }
+            result["brisque_by_bucket"] = brisque_out
+        return result
 
     def summary_line(self, report: Optional[Dict[str, Any]] = None) -> str:
+        """One-line human-readable summary for console shutdown (uses :meth:`finalize` if needed)."""
         r = report if report is not None else self.finalize()
         return (
             f"[metrics] frames={r['frames_total']} duration_s={r['duration_wall_s']:.1f} "
@@ -254,6 +320,7 @@ class ThesisRunMetrics:
 
 
 def build_experiment_context(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize ``cfg['experiment']`` into manifest metadata (scenario, operator, notes)."""
     exp = cfg.get("experiment", {}) if isinstance(cfg, dict) else {}
     return {
         "scenario_type": str(exp.get("scenario_type", "unspecified")),

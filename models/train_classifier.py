@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from smartbinocular.feature_schema import (
     ENV_CLASSES,
+    FEATURE_SET_OPTICAL_9,
     FEATURE_SET_OPTICAL_ONLY,
     FEATURE_SET_OPTICAL_THERMAL,
     FeatureRecord,
@@ -107,6 +108,25 @@ TRAINING_MODES: Dict[str, Dict[str, Any]] = {
         "notes": (
             "Ablation only. Validates thermal feature pipeline with KAIST data. "
             "DO NOT deploy: RGB channel ≠ NIR channel of RPi IMX290."
+        ),
+    },
+    "optical_only_9": {
+        # ── FEATURE-ABLATION — NEVER DEPLOY ──────────────────────────────────
+        "feature_set": FEATURE_SET_OPTICAL_9,              # 9 features (drops temporal zeros)
+        "allowed_nir_channels": ["nir", "rgb"],
+        "allowed_thermal_channels": ["none", "lwir"],
+        "requires_thermal": False,
+        "requires_motion": False,
+        "normalize_by": "nir_channel",
+        "preferred_label_sources": ["dataset_original", "manual"],
+        "deploy_ready": False,
+        "graceful_degrade_to": None,
+        "output_dir": "models/ablation",
+        "notes": (
+            "Feature ablation: 9-feature optical-only dropping hour_of_day_sin/cos "
+            "and prev_env_class (zero-importance features). Compare CV accuracy and ECE "
+            "against optical_only (12 features) to document the feature selection choice. "
+            "DO NOT deploy: 9-feature bundle fails EnvClassifier.feature_set validation."
         ),
     },
 }
@@ -360,6 +380,20 @@ def evaluate_saved_model(
 
 # ── Training ───────────────────────────────────────────────────────────────────
 
+def _compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
+    """Binary one-vs-rest Expected Calibration Error."""
+    bin_edges = np.linspace(0.0, 1.0 + 1e-9, n_bins + 1)
+    binids = np.clip(np.digitize(y_prob, bin_edges) - 1, 0, n_bins - 1)
+    ece = 0.0
+    for b in range(n_bins):
+        mask = binids == b
+        n_b = int(mask.sum())
+        if n_b == 0:
+            continue
+        ece += (n_b / len(y_true)) * abs(float(y_true[mask].mean()) - float(y_prob[mask].mean()))
+    return ece
+
+
 def train_and_evaluate(
     X: np.ndarray,
     y: np.ndarray,
@@ -367,17 +401,39 @@ def train_and_evaluate(
     mode_cfg: dict,
     n_estimators: int = 200,
     cv_folds: int = 5,
-) -> Tuple[Any, Dict[str, Any], Dict[str, float]]:
-    """Train RF classifier with cross-validation. Returns (model, scalers, metrics)."""
+) -> Tuple[Any, Dict[str, Any], Dict[str, Any]]:
+    """Train RF with TimeSeriesSplit CV + isotonic calibration.
+
+    Returns (calibrated_model, scalers, metrics).
+
+    CV strategy: TimeSeriesSplit — respects temporal ordering of field-log streams,
+    preventing same-session frames from leaking across folds (P1-B).
+
+    Calibration: CalibratedClassifierCV(method='isotonic', cv=5) wraps the final
+    RF so predict_proba() values are well-calibrated (prerequisite for the 0.62
+    confidence gate).  Feature importances are extracted from the uncalibrated
+    final_clf before wrapping (P1-A).
+
+    OOF probability matrix stored under '_oof_*' keys for reliability diagrams;
+    stripped from the JSON sidecar in save_model() (P1-D).
+    """
+    from sklearn.calibration import CalibratedClassifierCV  # type: ignore
     from sklearn.ensemble import RandomForestClassifier  # type: ignore
     from sklearn.metrics import balanced_accuracy_score  # type: ignore
-    from sklearn.model_selection import StratifiedKFold  # type: ignore
+    from sklearn.model_selection import TimeSeriesSplit  # type: ignore
 
     normalize_by = mode_cfg["normalize_by"]
 
-    # Cross-validation
-    cv = StratifiedKFold(n_splits=cv_folds, shuffle=True, random_state=42)
+    cv = TimeSeriesSplit(n_splits=cv_folds)
     cv_scores: List[float] = []
+
+    # OOF proba matrix aligned to global class order (P1-D)
+    global_classes = np.sort(np.unique(y))
+    n_global = len(global_classes)
+    class_to_col = {int(c): i for i, c in enumerate(global_classes)}
+    oof_proba_mat = np.zeros((len(y), n_global), dtype=np.float32)
+    oof_label_arr = np.full(len(y), -1, dtype=np.int32)
+    oof_covered = np.zeros(len(y), dtype=bool)
 
     for fold, (train_idx, val_idx) in enumerate(cv.split(X, y)):
         X_tr, X_val = X[train_idx], X[val_idx]
@@ -390,11 +446,19 @@ def train_and_evaluate(
         X_val_scaled = apply_scalers(X_val, g_val, scalers_fold, normalize_by)
 
         clf = RandomForestClassifier(
-            n_estimators=n_estimators, random_state=42, n_jobs=-1,
-            class_weight="balanced",
+            n_estimators=n_estimators, max_depth=20, min_samples_leaf=4,
+            max_features="sqrt", random_state=42, n_jobs=-1, class_weight="balanced",
         )
         clf.fit(X_tr_scaled, y_tr)
-        preds = clf.predict(X_val_scaled)
+        proba_val = clf.predict_proba(X_val_scaled)
+        preds = clf.classes_[np.argmax(proba_val, axis=1)]
+        # Map this fold's class columns to the global OOF matrix
+        for fi, cls in enumerate(clf.classes_):
+            gc = class_to_col.get(int(cls), -1)
+            if gc >= 0:
+                oof_proba_mat[val_idx, gc] = proba_val[:, fi]
+        oof_label_arr[val_idx] = y_val
+        oof_covered[val_idx] = True
         score = balanced_accuracy_score(y_val, preds)
         cv_scores.append(score)
         print(f"    Fold {fold+1}/{cv_folds}: balanced_accuracy = {score:.4f}")
@@ -403,32 +467,43 @@ def train_and_evaluate(
     std_cv = float(np.std(cv_scores))
     print(f"  CV balanced_accuracy: {mean_cv:.4f} ± {std_cv:.4f}")
 
-    # Final model on full data
+    # Final model on full data with depth/leaf constraints to reduce overfitting (P1-A)
     scalers_final = fit_scalers(X, nir_groups, normalize_by)
     X_scaled = apply_scalers(X, nir_groups, scalers_final, normalize_by)
     final_clf = RandomForestClassifier(
-        n_estimators=n_estimators, random_state=42, n_jobs=-1,
-        class_weight="balanced",
+        n_estimators=n_estimators, max_depth=20, min_samples_leaf=4,
+        max_features="sqrt", random_state=42, n_jobs=-1, class_weight="balanced",
     )
     final_clf.fit(X_scaled, y)
     train_pred = final_clf.predict(X_scaled)
     train_score = balanced_accuracy_score(y, train_pred)
 
-    metrics = {
+    # Isotonic calibration — cv=5 learns the mapping from OOF fold predictions (P1-A)
+    calibrated = CalibratedClassifierCV(final_clf, method="isotonic", cv=5)
+    calibrated.fit(X_scaled, y)
+
+    metrics: Dict[str, Any] = {
         "cv_balanced_accuracy_mean": mean_cv,
         "cv_balanced_accuracy_std": std_cv,
         "train_balanced_accuracy": train_score,
         "n_samples": len(y),
         "n_features": X.shape[1],
         "cv_folds": cv_folds,
+        "cv_strategy": "TimeSeriesSplit",
+        "calibration_method": "isotonic",
     }
 
-    # Feature importances
     feature_set = mode_cfg["feature_set"]
     importances = dict(zip(feature_set, final_clf.feature_importances_.tolist()))
     metrics["feature_importances"] = importances
 
-    return final_clf, scalers_final, metrics
+    # OOF arrays for reliability diagrams — stripped from JSON sidecar by save_model
+    oof_mask = oof_covered
+    metrics["_oof_proba"] = oof_proba_mat[oof_mask]
+    metrics["_oof_labels"] = oof_label_arr[oof_mask]
+    metrics["_oof_classes"] = global_classes
+
+    return calibrated, scalers_final, metrics
 
 
 # ── Save model bundle ──────────────────────────────────────────────────────────
@@ -468,27 +543,133 @@ def save_model(
         "class_int_to_label": class_int_to_label,
         "metrics": metrics,
         "notes": mode_cfg["notes"],
-        # Flag: models from offline pipeline are BASELINE, not production
         "is_baseline": True,
         "requires_rpi_validation": not mode_cfg["deploy_ready"] or True,
-        # Version metadata for compatibility checks at load time
         "sklearn_version": sklearn.__version__,
         "numpy_version": np.__version__,
+        "calibration_method": metrics.get("calibration_method", "none"),
+        "cv_strategy": metrics.get("cv_strategy", "unknown"),
     }
     joblib.dump(bundle, output_path)
     print(f"  Saved model bundle → {output_path}")
 
-    # Also save metrics JSON for easy inspection
+    # P2-E: write / update model_registry.json with full SHA-256 of this bundle
+    try:
+        import hashlib as _hl
+        with open(output_path, "rb") as _mf:
+            _sha256 = _hl.sha256(_mf.read()).hexdigest()
+        _reg_path = output_path.parent.parent / "model_registry.json"
+        _registry: Dict[str, Any] = {}
+        if _reg_path.is_file():
+            with open(_reg_path) as _rf:
+                _registry = json.load(_rf)
+        _registry[str(output_path.name)] = {
+            "sha256": _sha256,
+            "training_mode": mode_name,
+            "sklearn_version": sklearn.__version__,
+            "timestamp_iso": __import__("time").strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        with open(_reg_path, "w") as _rf:
+            json.dump(_registry, _rf, indent=2)
+        print(f"  Updated registry   → {_reg_path}")
+    except Exception as _e:
+        print(f"  [warn] Could not update model registry: {_e}")
+
+    # JSON sidecar — strip numpy OOF arrays before serializing
+    _json_skip = {"_oof_proba", "_oof_labels", "_oof_classes", "feature_importances"}
+    safe_metrics = {k: v for k, v in metrics.items() if k not in _json_skip}
+    safe_metrics["feature_importances"] = metrics.get("feature_importances", {})
+    safe_metrics["training_mode"] = mode_name
+    safe_metrics["feature_set"] = mode_cfg["feature_set"]
+    safe_metrics["deploy_ready"] = mode_cfg["deploy_ready"]
+    safe_metrics["notes"] = mode_cfg["notes"]
     metrics_path = output_path.with_suffix(".json")
     with open(metrics_path, "w") as f:
-        safe_metrics = {k: v for k, v in metrics.items() if k != "feature_importances"}
-        safe_metrics["feature_importances"] = metrics.get("feature_importances", {})
-        safe_metrics["training_mode"] = mode_name
-        safe_metrics["feature_set"] = mode_cfg["feature_set"]
-        safe_metrics["deploy_ready"] = mode_cfg["deploy_ready"]
-        safe_metrics["notes"] = mode_cfg["notes"]
         json.dump(safe_metrics, f, indent=2)
     print(f"  Saved metrics      → {metrics_path}")
+
+
+# Night classes that receive reliability diagrams and ECE reporting
+_NIGHT_CLASS_NAMES = frozenset({"night_clear", "normal_night", "nir_night"})
+
+
+def plot_reliability_diagrams(
+    oof_proba: np.ndarray,
+    oof_labels: np.ndarray,
+    oof_classes: np.ndarray,
+    output_base: Path,
+) -> Dict[str, float]:
+    """Write per-class reliability PNGs and return ECE for each night class.
+
+    Only emits figures for night_clear, normal_night, nir_night.  Silently
+    skips if matplotlib is unavailable or a class has fewer than 20 positives.
+
+    Args:
+        oof_proba:   (N, n_classes) OOF probability matrix from CV folds.
+        oof_labels:  (N,) true integer labels aligned with oof_proba rows.
+        oof_classes: (n_classes,) class-int array aligned with oof_proba columns.
+        output_base: model bundle path; PNGs land beside it as
+                     <stem>_reliability_<class_name>.png.
+
+    Returns:
+        {class_name: ECE} for each night class that had sufficient data.
+    """
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from sklearn.calibration import calibration_curve  # type: ignore
+    except ImportError:
+        print("  [reliability] matplotlib/sklearn unavailable — skipping plots.")
+        return {}
+
+    from smartbinocular.feature_schema import ENV_CLASS_TO_INT, ENV_INT_TO_CLASS
+
+    night_ints = {
+        int(ENV_CLASS_TO_INT[n]) for n in _NIGHT_CLASS_NAMES if n in ENV_CLASS_TO_INT
+    }
+
+    ece_by_class: Dict[str, float] = {}
+
+    for ci, cls_int in enumerate(oof_classes):
+        cls_int = int(cls_int)
+        if cls_int not in night_ints:
+            continue
+        cls_name = ENV_INT_TO_CLASS.get(cls_int, str(cls_int))
+        col_proba = oof_proba[:, ci]
+        binary = (oof_labels == cls_int).astype(np.int32)
+        n_pos = int(binary.sum())
+        if n_pos < 20:
+            print(f"  [reliability] {cls_name}: {n_pos} positives < 20 — skipping.")
+            continue
+
+        ece = _compute_ece(binary, col_proba, n_bins=10)
+        ece_by_class[cls_name] = ece
+
+        try:
+            prob_true, prob_pred = calibration_curve(binary, col_proba, n_bins=10, strategy="uniform")
+        except Exception as exc:
+            print(f"  [reliability] {cls_name}: calibration_curve error: {exc}")
+            continue
+
+        fig, ax = plt.subplots(figsize=(5, 5))
+        ax.plot([0, 1], [0, 1], "k--", lw=1, label="Perfect calibration")
+        ax.plot(prob_pred, prob_true, "s-", label=f"{cls_name}\nECE={ece:.4f}")
+        ax.set_xlabel("Mean predicted probability")
+        ax.set_ylabel("Fraction of positives")
+        ax.set_title(f"Reliability — {cls_name} (OOF, n={n_pos})")
+        ax.legend(loc="upper left", fontsize=9)
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        fig.tight_layout()
+        out_png = output_base.parent / f"{output_base.stem}_reliability_{cls_name}.png"
+        fig.savefig(out_png, dpi=120)
+        plt.close(fig)
+        print(f"  [reliability] {cls_name}: ECE={ece:.4f} → {out_png}")
+
+    if ece_by_class:
+        print(f"  ECE night classes: {ece_by_class}")
+    return ece_by_class
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
@@ -681,6 +862,21 @@ def main() -> None:
         out_path = out_dir / f"rf_{args.mode}.joblib"
 
     save_model(out_path, clf, scalers, args.mode, mode_cfg, metrics)
+
+    # P1-D: reliability diagrams for night classes from OOF CV predictions
+    oof_proba = metrics.get("_oof_proba")
+    oof_labels = metrics.get("_oof_labels")
+    oof_classes = metrics.get("_oof_classes")
+    if oof_proba is not None and oof_labels is not None and oof_classes is not None:
+        ece_dict = plot_reliability_diagrams(oof_proba, oof_labels, oof_classes, out_path)
+        if ece_dict:
+            metrics_path = out_path.with_suffix(".json")
+            with open(metrics_path) as _f:
+                saved = json.load(_f)
+            saved["ece_by_night_class"] = ece_dict
+            with open(metrics_path, "w") as _f:
+                json.dump(saved, _f, indent=2)
+
     print(f"\nDone.")
 
 

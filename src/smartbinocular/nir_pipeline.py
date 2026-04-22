@@ -1,4 +1,9 @@
-"""nir_pipeline.py — NIR image processing pipeline: glare detection, tone mapping, HybridNIREnhancer."""
+"""
+NIR (IMX) processing: glare metrics, bucket-dispatch helpers, and HybridNIREnhancer.
+
+The main loop routes frames through bucket-specific functions using OPTICAL_BUCKET_DISPATCH.
+FrameCache supplies shared downscaled BGR for enhancer paths.
+"""
 
 from __future__ import annotations
 
@@ -15,16 +20,56 @@ try:
 except ImportError:
     _HAS_SCIPY_NDIMAGE = False
 
-# Task 1.5: guided filter requires opencv-contrib (ximgproc)
+# Guided filter (optional): requires opencv-contrib ``cv.ximgproc``
 try:
     _cv_ximgproc = cv.ximgproc  # noqa: F821
     _HAS_XIMGPROC = True
 except AttributeError:
     _HAS_XIMGPROC = False
 
+# BRISQUE no-reference scoring — requires opencv-contrib + model YAML files.
+# Model files ship in the OpenCV source tree but NOT in the pip wheel.
+# Place brisque_model_live.yml and brisque_range_live.yml in models/brisque/.
+import os as _os
+_BRISQUE_DIR = _os.path.join(_os.path.dirname(__file__), "..", "..", "..", "models", "brisque")
+_BRISQUE_MODEL = _os.path.normpath(_os.path.join(_BRISQUE_DIR, "brisque_model_live.yml"))
+_BRISQUE_RANGE = _os.path.normpath(_os.path.join(_BRISQUE_DIR, "brisque_range_live.yml"))
+_HAS_QUALITY = False
+_brisque_obj = None
+try:
+    if _os.path.isfile(_BRISQUE_MODEL) and _os.path.isfile(_BRISQUE_RANGE):
+        _brisque_obj = cv.quality.QualityBRISQUE_create(_BRISQUE_MODEL, _BRISQUE_RANGE)
+        _HAS_QUALITY = True
+except (AttributeError, cv.error):
+    pass  # opencv-contrib not installed or model files absent — silent fallback
+_brisque_warned = False
+
+
+def compute_brisque_score(frame: np.ndarray) -> Optional[float]:
+    """Return BRISQUE score for *frame* or None if unavailable (P2-A).
+
+    Lower = better perceptual quality. Used as a comparative metric across
+    night-relevant optical buckets A/B/D/E; not a ground-truth quality oracle.
+    """
+    global _brisque_warned
+    if not _HAS_QUALITY:
+        if not _brisque_warned:
+            import warnings
+            warnings.warn(
+                "[IQA] BRISQUE unavailable — place brisque_model_live.yml and "
+                "brisque_range_live.yml in models/brisque/ (opencv-contrib required).",
+                UserWarning, stacklevel=2,
+            )
+            _brisque_warned = True
+        return None
+    try:
+        return float(_brisque_obj.compute(frame)[0])
+    except Exception:
+        return None
+
 
 def _min_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
-    """Min filter: dùng scipy nếu có, fallback cv.erode."""
+    """Morphological min filter: SciPy when available, otherwise ``cv.erode``."""
     if _HAS_SCIPY_NDIMAGE:
         return minimum_filter(arr, size=(ksize, ksize), mode='reflect')
     kernel = cv.getStructuringElement(cv.MORPH_RECT, (ksize, ksize))
@@ -32,7 +77,7 @@ def _min_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
 
 
 def _max_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
-    """Max filter: dùng scipy nếu có, fallback cv.dilate."""
+    """Morphological max filter: SciPy when available, otherwise ``cv.dilate``."""
     if _HAS_SCIPY_NDIMAGE:
         return maximum_filter(arr, size=(ksize, ksize), mode='reflect')
     kernel = cv.getStructuringElement(cv.MORPH_RECT, (ksize, ksize))
@@ -40,10 +85,9 @@ def _max_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
 
 
 def _nir_mean_brightness_bgr(nir_bgr: np.ndarray, subsample: int) -> float:
-    """Ước lượng độ sáng trung bình NIR (kênh xanh) cho HUD / metrics.
+    """Mean NIR luminance proxy (green channel) for HUD / metrics.
 
-    k = 1: mean trên full-resolution green channel.
-    k > 1: resize về ~(w/k)×(h/k) rồi mean — giảm ~k² phép trên pixel.
+    ``subsample == 1``: full-resolution mean. Larger ``k``: downscale by ~k before mean.
     """
     k = int(subsample)
     if k <= 1:
@@ -77,7 +121,7 @@ def _nir_gray_for_stats(frame_bgr: np.ndarray, max_side: int = 112) -> np.ndarra
 
 
 def _percentile_u8_from_hist(hist: np.ndarray, pct: float) -> float:
-    """Ước lượng percentile cho ảnh uint8 bằng histogram (nhanh hơn np.percentile cho frame nhỏ)."""
+    """Percentile for uint8 data via histogram CDF (faster than ``np.percentile`` on small frames)."""
     total = int(hist.sum())
     if total <= 0:
         return 0.0
@@ -136,9 +180,16 @@ def nir_compute_gray_cached(
     return gray, brightness
 
 
-def nir_glare_allowed() -> bool:
-    """Luôn cho phép đường anti-glare trên BGR (preset / ML quyết định môi trường)."""
-    return True
+def nir_skip_second_anti_glare_bgr(
+    *,
+    bucket: str,
+    use_raw_nir: bool,
+    nir_optical_lite: bool,
+) -> bool:
+    """True when display must not run ``nir_anti_glare_bgr`` again (bucket C non-lite)."""
+    if use_raw_nir or nir_optical_lite:
+        return False
+    return bucket == "C"
 
 
 def nir_glare_eval(
@@ -216,7 +267,7 @@ def nir_anti_glare_bgr(
     saturate_at: float = 233.0,
     gamma: float = 0.72,
 ) -> np.ndarray:
-    """C4 NIR: cổng nén + A1-lite một pass; không CLAHE sau nén."""
+    """C4 NIR: highlight gate + A1-lite tone map in one pass (no post-CLAHE)."""
     if not nir_highlight_need_compress(frame_bgr, high_pct, saturate_at):
         return frame_bgr
     return nir_a1_lite_tone_map_bgr(frame_bgr, gamma=gamma)
@@ -311,10 +362,31 @@ OPTICAL_BUCKET_DISPATCH: Dict[str, str] = {
     "default":      "A",  # safe fallback
 }
 
+# Cheaper substitutes for C/D/E/F when ``nir_optical_lite`` is True in config.
+OPTICAL_BUCKET_DISPATCH_LITE: Dict[str, str] = {
+    "night_clear": "A",
+    "normal_night": "A",
+    "nir_night": "B",
+    "glare": "B",
+    "backlight": "B",
+    "normal_day": "B",
+    "fog": "B",
+    "rain": "E",
+    "transition": "A",
+    "default": "A",
+}
+
+
+def resolve_optical_bucket(env_class: str, *, lite: bool) -> str:
+    """Return bucket key for ``env_class``; ``lite`` uses OPTICAL_BUCKET_DISPATCH_LITE."""
+    table = OPTICAL_BUCKET_DISPATCH_LITE if lite else OPTICAL_BUCKET_DISPATCH
+    return table.get(env_class, table.get("default", "A"))
+
 
 class HybridNIREnhancer:
-    """NIR pipeline: Dark/Bright Channel + Atmosphere Light + Adaptive CLAHE + detail.
-    Toàn bộ trên BGR (không ép gray, không Schmitt)."""
+    """NIR pipeline: dark/bright channel, atmosphere estimate, adaptive CLAHE, and detail.
+
+    Operates in BGR end-to-end (no forced grayscale; no Schmitt trigger)."""
 
     def __init__(
         self,
@@ -443,7 +515,7 @@ class HybridNIREnhancer:
         return cv.cvtColor(cv.merge([l_out, a, b]), cv.COLOR_LAB2BGR)
 
     def _color_correct(self, bgr: np.ndarray, A: np.ndarray) -> np.ndarray:
-        """30% shift về atmosphere light."""
+        """Shift colors 30% toward atmosphere vector ``A`` (dehaze helper)."""
         f = bgr.astype(np.float32) / 255.0
         avg = np.mean(f, axis=(0, 1))
         f += (A - avg) * 0.3
@@ -455,10 +527,11 @@ class HybridNIREnhancer:
         thermal_guide: Optional[np.ndarray] = None,
         precomputed_small: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """Xử lý 1 frame NIR trên BGR (resize nhỏ rồi CLAHE + dark boost theo độ sáng).
+        """Enhance one NIR BGR frame at working resolution (CLAHE + brightness-guided fusion).
 
-        thermal_guide: raw thermal 80×62 for guided filter (Task 1.5). Optional.
-        precomputed_small: pre-downscaled 320×240 BGR from FrameCache (Task 1.10). Optional.
+        ``thermal_guide``: raw thermal 80×62 for optional guided filter.
+        ``precomputed_small``: BGR at ``(proc_h, proc_w)`` from ``FrameCache.nir_320`` when
+        ``nir_enhancer_proc_w/h`` match; otherwise a resize from full frame.
         """
         orig_h, orig_w = frame.shape[:2]
         if precomputed_small is not None and precomputed_small.shape[:2] == (self.proc_h, self.proc_w):
@@ -466,7 +539,7 @@ class HybridNIREnhancer:
         else:
             small = cv.resize(frame, (self.proc_w, self.proc_h))
 
-        # Task 1.5: guided filter — upsampled thermal as guide for NIR denoising.
+        # Guided filter: upsampled thermal guides NIR denoising when contrib is available.
         # Requires opencv-contrib (ximgproc). Gracefully skipped if not available.
         if _HAS_XIMGPROC and thermal_guide is not None:
             guide_up = cv.resize(
@@ -483,7 +556,7 @@ class HybridNIREnhancer:
             )
 
         self.frame_count += 1
-        # Độ sáng từ kênh xanh (proxy luminance), giữ nguyên BGR cho toàn pipeline.
+        # Brightness from green channel (luminance proxy); ``small`` stays BGR for the pipeline.
         cur_bright = float(np.mean(small[:, :, 1])) / 255.0
         self.brightness_buffer.append(cur_bright)
 

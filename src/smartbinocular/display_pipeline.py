@@ -1,4 +1,10 @@
-"""display_pipeline.py — Display post-processing: luminance cap, color grading, temporal glare blend."""
+"""
+Display post-processing after fusion and shake reduction in ``main``.
+
+Functions here run in LAB space for Tier-S luminance caps and optional ENV-driven
+grading. :class:`DisplayTemporalGlareBlend` temporally smooths highlights before
+final grading. Outputs feed ``cv.imshow`` in the main loop.
+"""
 
 from __future__ import annotations
 
@@ -9,9 +15,9 @@ import cv2 as cv
 
 
 def display_luminance_cap_bgr(frame_bgr: np.ndarray, l_max: int = 240) -> np.ndarray:
-    """Trần độ sáng kênh L (LAB) — giảm chói màn Tier S4.
+    """Clamp LAB L channel to reduce screen glare (Tier S4).
 
-    Kept for backward compatibility. Use display_grade_and_cap_bgr for new code.
+    Kept for backward compatibility. Prefer :func:`display_grade_and_cap_bgr` in new code.
     """
     if frame_bgr is None or frame_bgr.size == 0:
         return frame_bgr
@@ -31,15 +37,15 @@ def display_color_grade_bgr(
     shadows: float = 0.0,
     highlights: float = 0.0,
 ) -> np.ndarray:
-    """[ENV] Display path only — một pass LAB nhẹ (Pi4-safe).
+    """ENV-driven display grading in a single light LAB pass (Pi-safe).
 
-    Kept for backward compatibility. Use display_grade_and_cap_bgr for new code.
+    Kept for backward compatibility. Prefer :func:`display_grade_and_cap_bgr` in new code.
 
-    - brightness: dịch L theo [-0.12, 0.12] * 255
-    - contrast: co giãn L quanh 128
-    - saturation: scale a,b quanh 128
-    - warmth: dịch a (LAB)
-    - shadows / highlights: nhẹ (lift shadow / nén highlight trên L)
+    - brightness: shifts L by ``brightness * 255`` (typical range about ±0.12)
+    - contrast: scales L around mid-gray 128
+    - saturation: scales a,b around 128
+    - warmth: shifts a (green–magenta)
+    - shadows / highlights: gentle lift on shadows and roll-off on highlights in L
     """
     if frame_bgr is None or frame_bgr.size == 0:
         return frame_bgr
@@ -86,17 +92,12 @@ def display_grade_and_cap_bgr(
     shadows: float = 0.0,
     highlights: float = 0.0,
 ) -> np.ndarray:
-    """Single BGR↔LAB pass: color grading + luminance cap combined.
+    """Single BGR↔LAB pass: color grading and luminance cap combined.
 
-    Replaces sequential display_color_grade_bgr() + display_luminance_cap_bgr().
-    Saves ~1 BGR↔LAB round trip on 800×480 per frame.
+    Replaces sequential ``display_color_grade_bgr`` + ``display_luminance_cap_bgr``,
+    saving one BGR↔LAB round trip per 800×480 frame in ``main``.
 
-    - brightness: dịch L theo [-0.12, 0.12] * 255
-    - contrast: co giãn L quanh 128
-    - saturation: scale a,b quanh 128
-    - warmth: dịch a (LAB)
-    - shadows / highlights: nhẹ (lift shadow / nén highlight trên L)
-    - l_max: trần L (Tier S4 luminance cap)
+    Parameter meanings match :func:`display_color_grade_bgr`; ``l_max`` is the Tier S4 L ceiling.
     """
     if frame_bgr is None or frame_bgr.size == 0:
         return frame_bgr
@@ -126,13 +127,15 @@ def display_grade_and_cap_bgr(
 
 
 class DisplayTemporalGlareBlend:
-    """Tier S3: làm mượt khung hiển thị khi có highlight mạnh; reset khi Jerk."""
+    """Tier S3 temporal IIR blend to soften harsh highlights; resets on jerk events."""
 
     def __init__(self, prev_weight: float = 0.42):
+        """``prev_weight`` is the previous-frame weight in the exponential blend."""
         self.prev_weight = float(prev_weight)
         self._prev: Optional[np.ndarray] = None
 
     def process(self, frame_bgr: np.ndarray, apply_blend: bool, reset: bool) -> np.ndarray:
+        """Blend with the previous display frame when ``apply_blend``; clear history if ``reset``."""
         if frame_bgr is None:
             return frame_bgr
         if reset:

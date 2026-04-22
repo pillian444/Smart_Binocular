@@ -1,4 +1,9 @@
-"""env_presets.py — Environment presets, auto-rule tag inference, and preset controller."""
+"""
+Environment presets and hysteresis controller used from ``main``.
+
+Maps ENV modes (manual / auto_rule) and ML hints into merged ``opt_cfg`` slices
+that tune thermal, NIR, display, and E1 parameters without editing ``CONFIG`` by hand.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple  # noqa: F401
 
 
 def _format_env_apply_log(preset_name: str, pobj: Dict[str, Any]) -> str:
-    """Một dòng gọn: preset + các override chính (không spam frame)."""
+    """Single-line summary of applied preset and key overrides (console-friendly)."""
     ov = pobj.get("opt_overrides") or {}
     te = pobj.get("thermal_extra") or {}
     e1 = pobj.get("e1_overrides") or {}
@@ -19,6 +24,7 @@ def _format_env_apply_log(preset_name: str, pobj: Dict[str, Any]) -> str:
         "temporal_prev_weight",
         "thermal_floor",
         "thermal_fg_threshold",
+        "thermal_fg_max_ratio",
         "fusion_alpha_boost",
         "display_l_max",
         "display_l_max_when_glare",
@@ -39,7 +45,7 @@ def _format_env_apply_log(preset_name: str, pobj: Dict[str, Any]) -> str:
 
 
 def build_env_presets() -> Dict[str, Any]:
-    """Preset môi trường: chỉ override các tham số đã chuẩn hóa."""
+    """Return the canonical preset table (only standardized override keys)."""
     return {
         "default": {
             "label": "default",
@@ -90,6 +96,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "temporal_prev_weight": 0.48,
                 "nir_high_pct": 93.0,
                 "nir_saturate_at": 228.0,
+                "thermal_fg_max_ratio": 0.72,
             },
             "thermal_extra": {"thermal_detect_use_anti_glare": True},
             "e1_overrides": {
@@ -106,6 +113,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "nir_saturate_at": 226.0,
                 "display_l_max": 234,
                 "display_l_max_when_glare": 196,
+                "thermal_fg_max_ratio": 0.74,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.45},
@@ -119,6 +127,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "fusion_alpha_boost": 0.12,
                 "thermal_floor": 4.0,
                 "thermal_fg_threshold": 20.0,
+                "thermal_fg_max_ratio": 0.72,
             },
             "thermal_extra": {},
             "e1_overrides": {
@@ -135,6 +144,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "fusion_alpha_boost": 0.06,
                 "thermal_floor": 3.5,
                 "thermal_fg_threshold": 19.0,
+                "thermal_fg_max_ratio": 0.72,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.15},
@@ -147,6 +157,7 @@ def build_env_presets() -> Dict[str, Any]:
             "opt_overrides": {
                 "display_l_max": 238,
                 "display_l_max_when_glare": 206,
+                "thermal_fg_max_ratio": 0.76,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.35},
@@ -156,7 +167,9 @@ def build_env_presets() -> Dict[str, Any]:
         },
         "cluttered_bg": {
             "label": "cluttered_bg",
-            "opt_overrides": {},
+            "opt_overrides": {
+                "thermal_fg_max_ratio": 0.62,
+            },
             "thermal_extra": {},
             "e1_overrides": {
                 "feature_e1_z_thresh": 1.65,
@@ -173,6 +186,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "display_l_max_when_glare": 210,
                 "nir_high_pct": 96.0,
                 "nir_saturate_at": 236.0,
+                "thermal_fg_max_ratio": 0.88,
             },
             "thermal_extra": {},
             "e1_overrides": {},
@@ -190,6 +204,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "thermal_floor": 4.0,
                 "thermal_fg_threshold": 19.0,
                 "nir_gamma": 0.70,
+                "thermal_fg_max_ratio": 0.70,
             },
             "thermal_extra": {},
             "e1_overrides": {
@@ -208,6 +223,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "temporal_prev_weight": 0.46,
                 "nir_high_pct": 92.0,
                 "nir_saturate_at": 227.0,
+                "thermal_fg_max_ratio": 0.72,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.5},
@@ -220,6 +236,7 @@ def build_env_presets() -> Dict[str, Any]:
             "opt_overrides": {
                 "temporal_prev_weight": 0.44,
                 "display_l_max": 236,
+                "thermal_fg_max_ratio": 0.62,
             },
             "thermal_extra": {},
             "e1_overrides": {
@@ -237,6 +254,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "nir_saturate_at": 225.0,
                 "display_l_max": 232,
                 "display_l_max_when_glare": 190,
+                "thermal_fg_max_ratio": 0.74,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.5},
@@ -282,6 +300,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "display_l_max_when_glare": 210,
                 "nir_high_pct": 96.0,
                 "nir_saturate_at": 236.0,
+                "thermal_fg_max_ratio": 0.88,
             },
             "thermal_extra": {},
             "e1_overrides": {},
@@ -297,6 +316,7 @@ def build_env_presets() -> Dict[str, Any]:
                 "temporal_prev_weight": 0.48,
                 "nir_high_pct": 93.0,
                 "nir_saturate_at": 228.0,
+                "thermal_fg_max_ratio": 0.72,
             },
             "thermal_extra": {"thermal_detect_use_anti_glare": True},
             "e1_overrides": {"feature_e1_z_thresh": 1.55},
@@ -362,7 +382,7 @@ _TRANSITION_HYSTERESIS: Dict[str, Tuple[int, int]] = {
     "fog":         (6, 18),
 }
 
-# [ENV] Priority đơn nhãn (khi không khớp compound)
+# [ENV] Single-tag priority when no compound tag pair matches
 _ENV_SINGLE_PRIORITY: Tuple[str, ...] = (
     "glare_heavy",
     "backlight_high_contrast",
@@ -378,7 +398,7 @@ _ENV_SINGLE_PRIORITY: Tuple[str, ...] = (
 
 
 def select_env_preset_from_tags(tags: Set[str]) -> str:
-    """Chọn một preset từ tập tag; ưu tiên cặp ghép rồi priority đơn.
+    """Map heuristic tags to a preset name (compound pairs first, then single priority).
 
     Used by the auto_rule rule-based fallback path only. When ML is active
     and top-1 confidence passes ml_confidence_threshold, compound decisions
@@ -558,9 +578,9 @@ def infer_env_tags_auto_rule(
     std_low: float,
     std_high: float,
 ) -> Set[str]:
-    """Rule-based nhẹ: không ML; std tính trên gray downscale.
+    """Lightweight rule tags without ML; ``nir_gray_std`` comes from downscaled gray.
 
-    Tag ``night`` / ``low_light`` chỉ từ ``nir_b_ema`` (không dùng cờ đêm từ pipeline NIR).
+    ``night`` / ``low_light`` derive from ``nir_b_ema`` only (not a separate night flag).
     """
     tags: Set[str] = set()
     if haze_config_on:
@@ -581,14 +601,14 @@ def infer_env_tags_auto_rule(
             tags.add("cluttered_bg")
         if 35.0 <= nir_gray_std <= std_high and nir_b_ema is not None and 40.0 <= nir_b_ema <= 90.0:
             tags.add("high_contrast")
-    # Heuristic backlight: sáng đuôi nhưng trung bình không cực cao
+    # Heuristic backlight: glare flag with mid-range mean brightness
     if glare_nir and nir_b_ema is not None and 45.0 <= nir_b_ema < 85.0:
         tags.add("backlight")
     return tags
 
 
 class EnvPresetController:
-    """Hysteresis / debounce: giữ preset ổn định, tránh nhảy từng frame."""
+    """Debounce desired preset changes so HUD and tuning do not flicker frame-to-frame."""
 
     def __init__(
         self,
@@ -596,6 +616,7 @@ class EnvPresetController:
         fallback: str,
         hysteresis_frames: int,
     ):
+        """``fallback`` is used when an unknown preset is requested; ``hysteresis_frames`` is the default streak length."""
         self.fallback = str(fallback) if fallback else "default"
         self.hysteresis_frames = int(max(1, hysteresis_frames))
         self.stable_name: str = self.fallback
@@ -603,6 +624,7 @@ class EnvPresetController:
         self._streak: int = 0
 
     def reset(self) -> None:
+        """Clear candidate streak and return ``stable_name`` to fallback."""
         self.stable_name = self.fallback
         self._candidate = None
         self._streak = 0
@@ -616,6 +638,7 @@ class EnvPresetController:
         return self.hysteresis_frames
 
     def update(self, desired: str) -> str:
+        """Ingest ``desired`` preset; return the debounced ``stable_name``."""
         d = desired if desired in ENV_PRESETS else self.fallback
         if d == self.stable_name:
             self._candidate = None
@@ -634,9 +657,9 @@ class EnvPresetController:
 
 
 def merge_opt_cfg_with_preset(opt_cfg_base: Dict[str, Any], preset_name: str) -> Dict[str, Any]:
-    """Gộp opt_cfg_base (đã có profile + haze) với opt_overrides của preset.
+    """Merge profile+haze ``opt_cfg_base`` with a preset's ``opt_overrides``.
 
-    Validates override keys against _VALID_OPT_OVERRIDES_KEYS; warns on unknown keys.
+    Validates keys against ``_VALID_OPT_OVERRIDES_KEYS``; unknown keys print a warning.
     """
     from smartbinocular.config import _VALID_OPT_OVERRIDES_KEYS
     merged = dict(opt_cfg_base)

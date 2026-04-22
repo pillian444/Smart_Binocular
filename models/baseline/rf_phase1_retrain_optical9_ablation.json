@@ -1,0 +1,40 @@
+{
+  "cv_balanced_accuracy_mean": 0.7440808496720412,
+  "cv_balanced_accuracy_std": 0.024733610484762445,
+  "train_balanced_accuracy": 0.9515160913663989,
+  "n_samples": 11981,
+  "n_features": 9,
+  "cv_folds": 5,
+  "cv_strategy": "TimeSeriesSplit",
+  "calibration_method": "isotonic",
+  "feature_importances": {
+    "nir_mean_brightness": 0.12658200525670013,
+    "nir_std": 0.10091494637328341,
+    "nir_entropy": 0.06135925849372233,
+    "nir_p95": 0.0702550559172206,
+    "nir_glare_score": 0.06675583820553889,
+    "nir_sharpness": 0.1249529768781827,
+    "nir_dark_fraction": 0.1169600451061598,
+    "nir_saturation_mean": 0.23884135376707222,
+    "nir_blue_mean_ema": 0.09337852000211982
+  },
+  "training_mode": "optical_only_9",
+  "feature_set": [
+    "nir_mean_brightness",
+    "nir_std",
+    "nir_entropy",
+    "nir_p95",
+    "nir_glare_score",
+    "nir_sharpness",
+    "nir_dark_fraction",
+    "nir_saturation_mean",
+    "nir_blue_mean_ema"
+  ],
+  "deploy_ready": false,
+  "notes": "Feature ablation: 9-feature optical-only dropping hour_of_day_sin/cos and prev_env_class (zero-importance features). Compare CV accuracy and ECE against optical_only (12 features) to document the feature selection choice. DO NOT deploy: 9-feature bundle fails EnvClassifier.feature_set validation.",
+  "ece_by_night_class": {
+    "night_clear": 0.016593371381104095,
+    "normal_night": 0.02885903360728988,
+    "nir_night": 0.00833286466524901
+  }
+}
