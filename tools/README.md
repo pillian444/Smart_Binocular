@@ -1,6 +1,6 @@
 # SmartBinocular — ML tools (offline)
 
-**Tổng quan thư mục:** công cụ **offline** để trích `FeatureRecord` → JSONL, gộp/cân bằng, split train/test stratified, validate/check — không chạy trong vòng lặp 60 FPS trên RPi. Tổng quan sản phẩm và thiết bị: [`README.md`](../README.md).
+**Tổng quan thư mục:** công cụ **offline** để trích `FeatureRecord` → JSONL, gộp/cân bằng, split train/test stratified, validate/check — không chạy trong vòng lặp 60 FPS trên RPi. Tổng quan sản phẩm và thiết bị: [`README.md`](../README.md). Báo cáo sprint gần nhất: [`../weekly_report/week_3.md`](../weekly_report/week_3.md).
 
 Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classifier ENV (offline trên Mac/Linux), không chạy trên RPi. Chi tiết layout dataset cục bộ: [`docs/DATASET_LOCAL_STATUS.md`](../docs/DATASET_LOCAL_STATUS.md). Kế hoạch ràng buộc (C1–C10, archive): [`legacy/OFFLINE_ML_PLAN.md`](../legacy/OFFLINE_ML_PLAN.md).
 
@@ -14,6 +14,10 @@ Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classif
 | [`check_features.py`](check_features.py) | Phân phối lớp, phương sai feature, cảnh báo chất lượng |
 | [`mix_datasets.py`](mix_datasets.py) | Gộp / lọc / cân bằng nhiều JSONL → một file train (ví dụ `data/training/optical_only.jsonl`) |
 | [`split_stratified_jsonl.py`](split_stratified_jsonl.py) | Chia **train / test** theo từng lớp (mặc định 85/15) từ thư mục per-class hoặc một JSONL đã merge |
+| [`threshold_sweep.py`](threshold_sweep.py) | Sweep **τ₁** (max proba) trên tập test; ghi [docs/tables/threshold_sweep.csv](../docs/tables/threshold_sweep.csv) |
+| [`secondary_threshold_sweep.py`](secondary_threshold_sweep.py) | Sweep **τ₂** (top-2) với `compose_env_from_ml_top2` thật; ghi [secondary_threshold_sweep.csv](../docs/tables/secondary_threshold_sweep.csv) |
+
+**Lý do chọn cặp ngưỡng toàn cục (τ₁, τ₂), ý nghĩa sweep vs runtime:** [`../docs/tables/ML_GATE_RATIONALE.md`](../docs/tables/ML_GATE_RATIONALE.md).
 
 Train model: [`../models/train_classifier.py`](../models/train_classifier.py) (không nằm trong `tools/`).
 

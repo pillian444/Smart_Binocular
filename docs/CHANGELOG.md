@@ -1,6 +1,84 @@
 # Changelog
 
+## [Unreleased] — Docs cleanup + baseline folder trim (2026-04-25)
+
+### Added
+
+- **`docs/OFFLINE_IQA_EVALUATION_AGENT_SYNTHESIS.md`** — Agent synthesis: offline NIR / IQA batch evaluation (risks R1–R7, repo map, staged eval, protocol, open questions E1–E5); supports thesis sections tied to P2-A / P3-B.
+
+### Moved to `legacy/`
+
+- **`docs/DEPLOY_ML_MODEL.md`**, **`docs/DEPLOY_HARDENING.md`**, **`docs/RPi_FOLLOWUP_WORK.md`** → **`legacy/`** (field RPi test campaign done; runbook tích cực: **`docs/RPi_RUNBOOK.md`**). Cập nhật **`README.md`**, **`docs/README.md`**, **`docs/PIPELINE_EVIDENCE_REGISTER.md`**, **`docs/THESIS_IMPROVEMENT_PLAN.md`**, **`docs/tables/ML_GATE_RATIONALE.md`**, **`legacy/README.md`**, **`legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md`**, **`docs/RPi_RUNBOOK.md`**.
+
+### Changed
+
+- **`docs/README.md`:** Index row for `OFFLINE_IQA…`; mentor row describes full file in `docs/` (draft, not only redirect); **`THESIS_IMPROVEMENT_PLAN.md`:** mentor link points to `docs/THESIS_MENTOR_REVIEW_SYNTHESIS.md`.
+- **`THESIS_MENTOR_REVIEW_SYNTHESIS.md`:** Stays in **`docs/`** (undo 2026-04-26 move to `legacy/`) — internal agent notes, not approved; **`legacy/README.md`:** removed errant table row for that file.
+- **`README.md`:** Links to `PIPELINE_EVIDENCE_REGISTER.md`, RPi runbook + archived follow-up; **design vs measured** latency called out (see `docs/tables/stage_timing_summary.md`).
+- **`docs/README.md`:** `ML_PER_CLASS_CONFIDENCE_PLAN` moved to `legacy/`; index rows for evidence register and RPi follow-up.
+- **`legacy/README.md`:** Row for archived `ML_PER_CLASS_CONFIDENCE_PLAN.md`.
+- **`tools/threshold_sweep.py` / `tools/secondary_threshold_sweep.py`:** default bundle → `models/production/env_classifier.joblib`.
+- **`tools/compose_reliability_figure.py`:** default PNG source → `docs/figures/ml_reliability_sources/`.
+- **`models/model_registry.json`:** only `production/env_classifier.joblib` entry (duplicate baseline key removed).
+- **`docs/tables/ece_all_env_classes.md`:** links to legacy plan + `PIPELINE_EVIDENCE_REGISTER.md`.
+- **`legacy/DEPLOY_HARDENING.md`** (lúc đó ở `docs/`), **`CLAUDE.md`**, **`docs/research_report_20260421_thesis_improvement.md`**, **`models/README.md`**, **`tools/sign_model.py`:** paths updated away from removed `rf_from_logs_baseline` artifacts.
+
+### Added
+
+- **`docs/RPi_FOLLOWUP_WORK.md`** (sau này → **`legacy/RPi_FOLLOWUP_WORK.md`**) — checklist of work to perform on the physical RPi (timing, deploy, sweeps).
+- **`docs/figures/ml_reliability_sources/README.md`** + copied `rf_phase1_retrain_optical12_reliability_*.png` (per-class reliability sources for `compose_reliability_figure`).
+
+### Removed (local artifacts)
+
+- From **`models/baseline/`:** `rf_from_logs_baseline.*`, `rf_phase1_retrain_optical9_ablation.*`, `rf_phase1_retrain_optical12.joblib`, and all `*_reliability_*.png` (superseded by `docs/figures/ml_reliability_sources/`). **Kept:** `rf_phase1_retrain_optical12.json` (ECE source for `docs/tables/ece_*.md`).
+
+### Renamed
+
+- **`docs/ML_PER_CLASS_CONFIDENCE_PLAN.md`** → **`legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md`** (plan §7 complete; thesis traceability lives in `PIPELINE_EVIDENCE_REGISTER.md`).
+
+---
+
+## [Unreleased] — Pipeline Evidence Register + Thesis Audit (2026-04-25)
+
+### Added
+
+- **`docs/PIPELINE_EVIDENCE_REGISTER.md`** — consolidated thesis-defense traceability document.
+  Parts A–D: pipeline map (data flow, thread model, frame budget), per-stage block tables,
+  algorithm literature-vs-implementation gaps, and 12 grouped parameter tables. Every numeric
+  threshold is tagged CIT / SWEEP / SIDECAR / TEST / DOC / UNVERIFIED. Explicit gap documented
+  for fusion (addWeighted vs Laplacian pyramid [65][33]).
+- **`tools/measure_stage_timing.py`** — reads `fusion_captures/metrics/session_*.json`, emits
+  `docs/tables/stage_timing_summary.csv` + `.md` with per-stage mean/p50/p95/p99 ms. Exits
+  non-zero with a clear message if no session files are found.
+- **`tools/sweep_clahe_clip.py`** — proxy metrics (log_rms_contrast, pct_saturated, pct_crushed)
+  over committed NIR sample frames; emits `docs/tables/clahe_clip_sweep.csv`.
+- **`tools/sweep_kalman_qr.py`** — documented stub; sweeps Q/R on a committed thermal sequence;
+  emits `docs/tables/kalman_qr_sweep.csv`. Exits non-zero if no sequence is staged.
+- **`tests/test_threshold_sweep_consistency.py`** — consistency check: τ₁=0.62 CSV row vs
+  `ml_gate_reference` sidecar field (tolerance ±1e-4, column-name keyed).
+- **`tests/test_secondary_sweep_consistency.py`** — same shape for secondary sweep τ₂=0.20.
+- **`tests/test_model_registry_integrity.py`** — raw-bytes SHA-256 of production joblib vs
+  `models/model_registry.json`; skips cleanly if joblib is gitignored.
+- **`tests/test_sidecar_ece.py`** — asserts ECE present for all 9 ENV_CLASSES; policy bounds:
+  global ≤0.15, three night classes ≤0.10 (conservative for future retrain drift).
+
+### Changed
+
+- **`LINK.md` §IV/§V** — cross-index entries retargeted from the non-existent
+  `docs/ALGORITHMS_DETAILED.md` and `docs/ALGORITHM_INTEGRATION_TIERS.md` to
+  `docs/PIPELINE_EVIDENCE_REGISTER.md` Parts B–D. A consolidation note explains
+  the change above each table.
+
+---
+
 ## [Unreleased] — ENV Optical Refactor v4 + ML-Driven Routing
+
+### Documentation (week of 2026-04-21)
+
+- **`LINK.md`:** Rev. 5 — IEEE references **[66]–[77]** from `docs/research_report_20260421_thesis_improvement.md`; new **§IX** cross-index (calibration, BRISQUE/NIQE, SMOTE, KAIST, Kalman tutorial, fusion survey, RPi OpenCV notes). Weekly index row points to `weekly_report/week_3.md`.
+- **`docs/README.md`:** Rows for `DEPLOY_HARDENING.md`, `research_report_20260421_thesis_improvement.md`, `weekly_report/week_3.md`; THESIS blurb mentions `fuse_stage_timing_ms`.
+- **`README.md` (root):** Topic table — thesis plan, `LINK.md`, deploy hardening, `week_3` report; ML section links thesis improvement report; **S4** — `display_luma_cap_glare_gate` + `DEPLOY_HARDENING` §8; session JSON — `fuse_stage_timing_ms`.
+- **`weekly_report/week_3.md`:** New — sprint summary (fusion sub-profiling, docs, next steps on RPi).
 
 ### Summary
 

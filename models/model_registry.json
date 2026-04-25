@@ -1,0 +1,7 @@
+{
+  "production/env_classifier.joblib": {
+    "sha256": "00c4f0eecb6e7cc56b77cfea911c447e1f0e9448d0ec984ab9bc799c637d6b48",
+    "promoted_from": "rf_phase1_retrain_optical12.joblib",
+    "timestamp_iso": "2026-04-25T09:53:12"
+  }
+}

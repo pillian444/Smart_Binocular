@@ -9,7 +9,7 @@ inference/logging, HUD, saves, and session metrics.
 Notable integration fixes carried from the legacy fusion prototype:
   1. Avoid double IIR: when temporal glare blend runs, pass ``soft_motion_active`` or the
      temporal-applied flag into shake so it does not apply a second IIR blend.
-  2. ``GradientThermalFusion`` was removed from the live path (class retained in thermal module).
+  2. Fusion default: fg heat overlay (``final_fusion``-style); gradient overlay optional via config.
   3. Single LAB pass: ``display_grade_and_cap_bgr`` replaces separate grade + luminance cap.
   4. One shared small gray per frame for statistics via ``nir_compute_gray_cached`` / ``FrameCache``.
   5. NIR glare metrics cached from the ENV block when possible for reuse on the display path.
@@ -93,6 +93,13 @@ from smartbinocular.display_pipeline import (
     display_grade_and_cap_bgr,
     display_luminance_cap_bgr,
 )
+
+# NIR: night vs non-night (``legacy/final_fusion`` NIR_RAW_THRESHOLD=25; hysteresis in code only).
+NIR_NIGHT_ENV_CLASSES = frozenset({"night_clear", "normal_night", "nir_night"})
+NIR_NON_NIGHT_RAW_CENTER = 25.0
+NIR_NON_NIGHT_HYST = 3.0
+NIR_NON_NIGHT_RAW_ENTER = NIR_NON_NIGHT_RAW_CENTER + NIR_NON_NIGHT_HYST
+NIR_NON_NIGHT_RAW_EXIT = NIR_NON_NIGHT_RAW_CENTER - NIR_NON_NIGHT_HYST
 from smartbinocular.feature_extractor import FeatureExtractor
 from smartbinocular.feature_schema import (
     ENV_CLASS_TO_INT,
@@ -119,7 +126,6 @@ from smartbinocular.hardware import (
 )
 from smartbinocular.utils import (
     FPSCounter,
-    StreamSkewQualityGate,
     FrameCache,
     build_frame_cache,
     CaptureIntegrityChain,
@@ -129,6 +135,21 @@ from smartbinocular.utils import (
     compute_homography_quality,
 )
 from smartbinocular.ml_inference import EnvClassifier, MLInferenceThread, MLSharedResult, MLTop2
+
+
+def _homography_scaled_to_work_size(
+    H: np.ndarray, nir_w: int, nir_h: int, work_scale: float
+) -> tuple[np.ndarray, int, int]:
+    """Apply output-side scale S @ H so warpPerspective runs on a smaller (nw×nh) canvas (fewer pixels / lower variance)."""
+    ws = float(np.clip(work_scale, 0.25, 1.0))
+    if ws >= 0.999:
+        return H, nir_w, nir_h
+    nw = max(2, int(round(nir_w * ws)))
+    nh = max(2, int(round(nir_h * ws)))
+    sx = nw / float(nir_w)
+    sy = nh / float(nir_h)
+    S = np.array([[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return (S @ H), nw, nh
 
 
 # Module-level capture integrity chain (initialised in main() after save_dir exists).
@@ -148,8 +169,6 @@ def write_capture_meta(
     soft_motion_active: bool,
     cfg: Dict[str, Any],
     env_stable_for_hud: str,
-    skew_quality: str,
-    skew_ms: Optional[float],
     phase1_alert_enabled: bool,
     sector_alert_text: str,
     phase1_e1_enabled: bool,
@@ -186,8 +205,6 @@ def write_capture_meta(
         tag_list.append("HAZE")
     if str(cfg.get("env_mode", "off")).strip().lower() != "off":
         tag_list.append(f"ENV_{env_stable_for_hud}")
-    if skew_quality != "GOOD":
-        tag_list.append(f"SYNC_{skew_quality}")
     if phase1_alert_enabled and sector_alert_text and mode in ("thermal", "fusion"):
         tag_list.append(f"SECTOR_{sector_alert_text}")
     if mode in ("thermal", "fusion") and phase1_e1_enabled:
@@ -208,8 +225,6 @@ def write_capture_meta(
         tags_hud=tag_list,
         bearing_h_deg=bear_h,
         bearing_v_deg=bear_v,
-        stream_skew_ms=skew_ms,
-        skew_quality=skew_quality,
     )
     # Optional perceptual hash + chained HMAC over capture metadata
     if frame is not None and _capture_chain is not None:
@@ -326,8 +341,6 @@ def main() -> None:
         "profiles_enabled": bool(not cfg.get("opt_disable_profiles", False)),
         "haze_preset": bool(cfg.get("opt_haze_preset", False)),
         "debug": bool(cfg.get("debug", False)),
-        "s6_quality_gate_enabled": bool(not cfg.get("opt_disable_s6_quality_gate", False)),
-        "stream_skew_compute_enable": bool(cfg.get("stream_skew_compute_enable", True)),
         "hud_bearing_enabled": bool(cfg.get("hud_bearing_enabled", True)),
         "display_grade_mode": str(cfg.get("display_grade_mode", "full")),
         "thermal_display_glare_suppression": bool(cfg.get("thermal_display_glare_suppression", True)),
@@ -352,7 +365,6 @@ def main() -> None:
     fov_v = float(fov_v_meta) if fov_v_meta is not None else DEFAULT_DISPLAY_FOV_V_DEG
     display_l_max = int(opt_cfg_base["display_l_max"])
     temporal_glare = DisplayTemporalGlareBlend(prev_weight=float(opt_cfg_base["temporal_prev_weight"]))
-    skew_gate = StreamSkewQualityGate()
 
     thermal_proc = ThermalProcessor(
         warmup=40,
@@ -406,8 +418,6 @@ def main() -> None:
     rain_processor_lite = RainTemporalMedian(
         n_frames=int(max(2, int(cfg.get("rain_median_frames_lite", 2))))
     )
-    # Bug fix #2: GradientThermalFusion instantiation removed (dead code).
-    # The class is kept in thermal_pipeline.py for future use.
 
     fps_counter = FPSCounter()
     jerk_gate = JerkGate(
@@ -531,9 +541,6 @@ def main() -> None:
     )
     _tier_s1 = bool(cfg.get("hud_bearing_enabled", True))
     _tier_s3 = bool(cfg.get("display_temporal_glare_enable", True))
-    _tier_s6 = bool(cfg.get("stream_skew_compute_enable", True)) and (
-        not bool(cfg.get("opt_disable_s6_quality_gate", False))
-    )
     metrics_write_run_manifest(
         os.path.join(metrics_dir, f"manifest_{session_id}.json"),
         session_id=session_id,
@@ -545,7 +552,7 @@ def main() -> None:
             "S2_run_manifest": True,
             "S3_temporal_glare": _tier_s3,
             "S4_display_luminance_cap": True,
-            "S6_stream_timestamp_skew": _tier_s6,
+            "S6_stream_timestamp_skew": False,
             "S5_battery": False,
         },
         model_path=_manifest_model_path,
@@ -649,6 +656,7 @@ def main() -> None:
     nir_b_ema = None
     nir_use_raw_auto = False   # Schmitt trigger removed; bucket dispatch handles routing
     _stable_env_class: str = "normal_night"  # tracks latest stabilized ENV_CLASS for bucket dispatch
+    _nir_non_night_raw_latched: bool = False  # Schmitt: near-raw when bright; avoids flicker at ~25
     show_raw: Dict[str, bool] = {"imx": False, "thermal": False}
     mode_switch_pending = None
     switch_frames_left = 0
@@ -662,6 +670,9 @@ def main() -> None:
     # Per-stage latency profiler — attached to thesis_metrics for session JSON.
     _stage_profiler = StageProfiler()
     thesis_metrics.stage_profiler = _stage_profiler
+    # Inner profiler for fusion_composite sub-stages — separate instance (StageProfiler is not re-entrant).
+    _fuse_sp = StageProfiler()
+    thesis_metrics.fuse_stage_profiler = _fuse_sp
     # BRISQUE subsampling counter (one sample every 30 frames when enabled).
     _iqa_frame_idx: int = 0
     _iqa_enabled: bool = bool(cfg.get("iqa_logging_enabled", False))
@@ -684,7 +695,7 @@ def main() -> None:
 
     print("=" * 60)
     print("  1 = IMX (NIR)   2 = Thermal (3DNR)   3 = Fusion (NIR+Thermal)")
-    print("  NIR: bucket dispatch A–F per ENV_CLASS (ML-primary, rule fallback)")
+    print("  NIR: night → buckets A–F; else → near-RAW (bright) or CLAHE B (dim), hysteresis ~25")
     print("  R = raw/processed   S = save   A = auto capture   +/- = fusion blend weight   Q = quit")
     print("  E = toggle E1/MAD detector at runtime")
     print("  (C4 + A6b blend + D2 automatic; HUD shows [JERK]/[GLARE] when active)")
@@ -698,7 +709,7 @@ def main() -> None:
     print(f"  Metrics: JSON next to each image; session summary: {metrics_dir}/session_*.json (on quit)")
     print(
         f"  Tier S+: A1 bearing at centre (FOV≈{fov_h:.1f}°×{fov_v:.1f}°) | temporal glare (profile={opt_cfg_base['name']})"
-        f" | L cap≤{display_l_max} | S6 stream skew quality gate"
+        f" | L cap≤{display_l_max}"
     )
     print(f"  Manifest: {metrics_dir}/manifest_{session_id}.json")
     _em0 = str(cfg.get("env_mode", "off")).strip().lower()
@@ -714,6 +725,24 @@ def main() -> None:
     _th0, _nir0 = _capture_hardware_idle_flags(mode, None, cfg)
     thermal_cap.set_idle(_th0)
     nir_cap.set_idle(_nir0)
+
+    # Fusion constants — hoisted; never change after startup.
+    _fws = float(np.clip(float(cfg.get("fusion_warp_work_scale", 1.0)), 0.25, 1.0))
+    _H_fuse, _nw_fuse, _nh_fuse = _homography_scaled_to_work_size(H, nir_w, nir_h, _fws)
+    _nir_inter_fuse = cv.INTER_AREA if _fws < 0.999 else cv.INTER_LINEAR
+    _fusion_mode_pre = str(cfg.get("fusion_overlay_mode", "fg_mask")).strip().lower()
+    if _fusion_mode_pre not in ("gradient", "fg_mask"):
+        _fusion_mode_pre = "fg_mask"
+    _heat_base_pre = float(np.clip(float(cfg.get("fusion_thermal_base_alpha", 0.6)), 0.05, 1.0))
+    _mbk_pre = int(cfg.get("fusion_mask_blur_ksize", 15))
+    if _mbk_pre >= 3 and _mbk_pre % 2 == 0:
+        _mbk_pre += 1
+    _mbs_pre = float(cfg.get("fusion_mask_blur_sigma", 4.0))
+    # Pre-allocated float32 blend buffers — eliminates per-frame heap allocs in fusion hot-path.
+    _fuse_nir_f   = np.empty((_nh_fuse, _nw_fuse, 3), dtype=np.float32)
+    _fuse_hm_f    = np.empty((_nh_fuse, _nw_fuse, 3), dtype=np.float32)
+    _fuse_out_f   = np.empty((_nh_fuse, _nw_fuse, 3), dtype=np.float32)
+    _fuse_alpha_f = np.empty((_nh_fuse, _nw_fuse),    dtype=np.float32)  # fg_mask scalar alpha
 
     while True:
         key = cv.waitKey(1) & 0xFF
@@ -846,40 +875,60 @@ def main() -> None:
             _fc_small = _frame_cache.nir_320 if _frame_cache is not None else None
             # Bucket dispatch: route to purpose-built optical function per ENV_CLASS.
             _nir_lite = bool(cfg.get("nir_optical_lite", False))
-            _bucket = resolve_optical_bucket(_stable_env_class, lite=_nir_lite)
-            with _stage_profiler("nir_bucket"):
-                if _bucket == "A":
-                    nir_enhanced = nir_enhancer.process(
-                        nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
-                    )
-                elif _bucket == "B":
-                    nir_enhanced = nir_nir_night_clahe(
-                        nir_raw,
-                        clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
-                    )
-                elif _bucket == "C":
-                    nir_enhanced = nir_anti_glare_bgr(
-                        nir_raw,
-                        high_pct=float(opt_cfg_base["nir_high_pct"]),
-                        saturate_at=float(opt_cfg_base["nir_saturate_at"]),
-                    )
-                elif _bucket == "D":
-                    nir_enhanced = nir_dehaze_lite(
-                        nir_raw, omega=float(cfg.get("fog_dehaze_omega", 0.85)),
-                    )
-                elif _bucket == "E":
-                    _rp = rain_processor_lite if _nir_lite else rain_processor
-                    nir_enhanced = _rp.process(nir_raw)
-                elif _bucket == "F":
-                    _b_norm = float(nir_b_ema) / 255.0 if nir_b_ema is not None else 0.3
-                    nir_enhanced = nir_transition_blend(
-                        nir_raw, nir_enhancer, _b_norm, precomputed_small=_fc_small,
-                    )
+            _table_bucket = resolve_optical_bucket(_stable_env_class, lite=_nir_lite)
+            _is_night_env = _stable_env_class in NIR_NIGHT_ENV_CLASSES
+            if not _is_night_env:
+                if _nir_non_night_raw_latched:
+                    if float(nir_brightness) < NIR_NON_NIGHT_RAW_EXIT:
+                        _nir_non_night_raw_latched = False
                 else:
-                    nir_enhanced = nir_enhancer.process(
-                        nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
-                    )
-            # BRISQUE: subsampled 1/30 on night-relevant buckets A/B/D/E
+                    if float(nir_brightness) >= NIR_NON_NIGHT_RAW_ENTER:
+                        _nir_non_night_raw_latched = True
+            with _stage_profiler("nir_bucket"):
+                if _is_night_env:
+                    _bucket = _table_bucket
+                    if _bucket == "A":
+                        nir_enhanced = nir_enhancer.process(
+                            nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
+                        )
+                    elif _bucket == "B":
+                        nir_enhanced = nir_nir_night_clahe(
+                            nir_raw,
+                            clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
+                        )
+                    elif _bucket == "C":
+                        nir_enhanced = nir_anti_glare_bgr(
+                            nir_raw,
+                            high_pct=float(opt_cfg_base["nir_high_pct"]),
+                            saturate_at=float(opt_cfg_base["nir_saturate_at"]),
+                        )
+                    elif _bucket == "D":
+                        nir_enhanced = nir_dehaze_lite(
+                            nir_raw, omega=float(cfg.get("fog_dehaze_omega", 0.85)),
+                        )
+                    elif _bucket == "E":
+                        _rp = rain_processor_lite if _nir_lite else rain_processor
+                        nir_enhanced = _rp.process(nir_raw)
+                    elif _bucket == "F":
+                        _b_norm = float(nir_b_ema) / 255.0 if nir_b_ema is not None else 0.3
+                        nir_enhanced = nir_transition_blend(
+                            nir_raw, nir_enhancer, _b_norm, precomputed_small=_fc_small,
+                        )
+                    else:
+                        nir_enhanced = nir_enhancer.process(
+                            nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
+                        )
+                else:
+                    if _nir_non_night_raw_latched:
+                        nir_enhanced = nir_raw
+                        _bucket = "RAW"
+                    else:
+                        _bucket = "B"
+                        nir_enhanced = nir_nir_night_clahe(
+                            nir_raw,
+                            clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
+                        )
+            # BRISQUE: subsampled 1/30 on night-relevant buckets A/B/D/E (and B for non-night dim path)
             if _iqa_enabled and nir_enhanced is not None and _bucket in ("A", "B", "D", "E"):
                 _iqa_frame_idx += 1
                 if _iqa_frame_idx % 30 == 0:
@@ -908,7 +957,9 @@ def main() -> None:
                 _thermal_reuse_outputs = True
             else:
                 with _stage_profiler("thermal_proc"):
-                    thermal_denoised, thermal_enhanced, heat_map, fg_mask = thermal_proc.process(thermal_raw)
+                    thermal_denoised, thermal_enhanced, heat_map, fg_mask = thermal_proc.process(
+                        thermal_raw, compute_enhanced=(mode != "fusion")
+                    )
                 if _thermal_mono is not None:
                     _last_thermal_mono_processed = _thermal_mono
 
@@ -1080,11 +1131,6 @@ def main() -> None:
             _ml_log_counter += 1
             _ml_iv = int(max(1, int(cfg.get("ML_LOG_INTERVAL", 5))))
             if _ml_log_counter % _ml_iv == 0:
-                _skew_ml: Optional[float] = None
-                _tm_mono = thermal_cap.get_last_mono()
-                _nm_mono = nir_cap.get_last_mono()
-                if _tm_mono is not None and _nm_mono is not None:
-                    _skew_ml = abs(_tm_mono - _nm_mono) * 1000.0
                 _th_ch = (
                     "lwir"
                     if (
@@ -1114,7 +1160,6 @@ def main() -> None:
                     )
                 _rec = dataclasses.replace(
                     _rec,
-                    skew_ms=_skew_ml,
                     fusion_alpha=float(alpha),
                 )
                 _log_dict = _rec.to_dict()
@@ -1334,36 +1379,64 @@ def main() -> None:
                         thermal_denoised,
                         saturate_at=min(254.0, float(opt_cfg_runtime["thermal_saturate_at"]) + 12.0),
                     )
-                nir_resized = cv.resize(nir_src, (nir_w, nir_h))
+                with _fuse_sp("fuse_nir_resize"):
+                    nir_work = cv.resize(nir_src, (_nw_fuse, _nh_fuse), interpolation=_nir_inter_fuse)
                 alpha_runtime = min(1.0, alpha + float(opt_cfg_runtime["fusion_alpha_boost"]))
-                if heat_map is not None and fg_mask is not None and np.any(fg_mask > 0):
-                    hm_r = cv.resize(heat_map, thermal_size, interpolation=_fusion_hm_inter)
-                    hm_r = cv.rotate(hm_r, cv.ROTATE_180)
-                    # get_heat_map() is already 0–255 per frame; skip extra thermal_agc here for throughput.
-                    hm_vis = hm_r
-                    # Same edge-enhance strength key for heatmap overlay path
-                    _hm_ee = float(cfg.get("thermal_display_edge_strength", 0.0))
-                    _skip_hm_ee = bool(cfg.get("fusion_skip_heatmap_display_edge_enhance", False))
-                    if _hm_ee > 1e-6 and not _skip_hm_ee:
-                        hm_vis = thermal_edge_enhance(hm_vis, strength=_hm_ee)
-                    hm_color = gray_to_thermal_bgr(hm_vis, levels=_tcmap_lv)
-                    hm_warped = cv.warpPerspective(hm_color, H, (nir_w, nir_h))
-                    fg_r = cv.resize(fg_mask, thermal_size)
-                    fg_r = cv.rotate(fg_r, cv.ROTATE_180)
-                    fg_w = cv.warpPerspective(fg_r, H, (nir_w, nir_h), flags=cv.INTER_NEAREST)
-                    mask_f = fg_w.astype(np.float32) / 255.0
-                    _mbk = int(cfg.get("fusion_mask_blur_ksize", 15))
-                    _mbs = float(cfg.get("fusion_mask_blur_sigma", 4.0))
-                    if _mbk >= 3:
-                        if _mbk % 2 == 0:
-                            _mbk += 1
-                        mask_f = cv.GaussianBlur(mask_f, (_mbk, _mbk), _mbs)
-                    # Bug fix #6: broadcast instead of np.stack
-                    m3 = mask_f[:, :, np.newaxis] * alpha_runtime
-                    blended = nir_resized.astype(np.float32) * (1 - m3) + hm_warped.astype(np.float32) * m3
-                    out = cv.resize(np.clip(blended, 0, 255).astype(np.uint8), display_size)
-                else:
-                    out = cv.resize(nir_resized, display_size)
+                _did_fusion = False
+                if heat_map is not None and thermal_proc.is_ready:
+                    with _fuse_sp("fuse_thermal_prep"):
+                        hm_r = cv.resize(heat_map, thermal_size, interpolation=_fusion_hm_inter)
+                        hm_r = cv.rotate(hm_r, cv.ROTATE_180)
+                        _hm_ee = float(cfg.get("thermal_display_edge_strength", 0.0))
+                        _skip_hm_ee = bool(cfg.get("fusion_skip_heatmap_display_edge_enhance", False))
+                        hm_vis = thermal_edge_enhance(hm_r, strength=_hm_ee) if (_hm_ee > 1e-6 and not _skip_hm_ee) else hm_r
+                    with _fuse_sp("fuse_colormap"):
+                        hm_color = gray_to_thermal_bgr(hm_vis, levels=_tcmap_lv)
+                    if _fusion_mode_pre == "gradient" and int(np.max(hm_r)) > 0:
+                        # Alpha ∝ local heat; no fg_mask gate.
+                        heat_norm = hm_r.astype(np.float32) * (1.0 / 255.0)
+                        bgra = np.dstack([hm_color, (heat_norm * 255).astype(np.uint8)])
+                        bgra_w = cv.warpPerspective(bgra, _H_fuse, (_nw_fuse, _nh_fuse))
+                        hm_warped = bgra_w[:, :, :3]
+                        heat_warped = bgra_w[:, :, 3].astype(np.float32) * (1.0 / 255.0)
+                        alpha_map = np.clip(heat_warped * _heat_base_pre * float(alpha_runtime), 0.0, 1.0)
+                        m3 = alpha_map[:, :, np.newaxis]
+                        np.multiply(nir_work, np.float32(1.0), out=_fuse_nir_f, casting="unsafe")
+                        # hm_warped is uint8; copy into float buffer then subtract in-place to avoid uint8 wrap-on-underflow.
+                        np.copyto(_fuse_hm_f, hm_warped, casting="unsafe")
+                        np.subtract(_fuse_hm_f, _fuse_nir_f, out=_fuse_hm_f)
+                        np.multiply(_fuse_hm_f, m3, out=_fuse_out_f)
+                        np.add(_fuse_nir_f, _fuse_out_f, out=_fuse_out_f)
+                        _fuse_u8 = cv.convertScaleAbs(_fuse_out_f)
+                        out = cv.resize(_fuse_u8, display_size, interpolation=cv.INTER_LINEAR) if display_size != (_nw_fuse, _nh_fuse) else _fuse_u8
+                        _did_fusion = True
+                    elif _fusion_mode_pre == "fg_mask" and fg_mask is not None and np.any(fg_mask > 0):
+                        with _fuse_sp("fuse_warp_prep"):
+                            fg_r = cv.resize(fg_mask, thermal_size, interpolation=cv.INTER_NEAREST)
+                            fg_r = cv.rotate(fg_r, cv.ROTATE_180)
+                            # Single 4-channel warp: merge hm_color (BGR) + fg_r (A) to halve perspective divide cost.
+                            bgra = np.dstack([hm_color, fg_r])
+                        with _fuse_sp("fuse_warp_perspective"):
+                            bgra_w = cv.warpPerspective(bgra, _H_fuse, (_nw_fuse, _nh_fuse), flags=cv.INTER_LINEAR)
+                        hm_warped = bgra_w[:, :, :3]
+                        fg_w = bgra_w[:, :, 3]
+                        with _fuse_sp("fuse_blur_fg"):
+                            if _mbk_pre >= 3:
+                                fg_w = cv.GaussianBlur(fg_w, (_mbk_pre, _mbk_pre), _mbs_pre)
+                        with _fuse_sp("fuse_blend_math"):
+                            np.multiply(fg_w, np.float32(float(alpha_runtime) / 255.0), out=_fuse_alpha_f, casting="unsafe")
+                            m3 = _fuse_alpha_f[:, :, np.newaxis]
+                            np.multiply(nir_work, np.float32(1.0), out=_fuse_nir_f, casting="unsafe")
+                            # hm_warped is uint8; copy into float buffer then subtract in-place to avoid uint8 wrap-on-underflow.
+                            np.copyto(_fuse_hm_f, hm_warped, casting="unsafe")
+                            np.subtract(_fuse_hm_f, _fuse_nir_f, out=_fuse_hm_f)
+                            np.multiply(_fuse_hm_f, m3, out=_fuse_out_f)
+                            np.add(_fuse_nir_f, _fuse_out_f, out=_fuse_out_f)
+                            _fuse_u8 = cv.convertScaleAbs(_fuse_out_f)
+                            out = cv.resize(_fuse_u8, display_size, interpolation=cv.INTER_LINEAR) if display_size != (_nw_fuse, _nh_fuse) else _fuse_u8
+                        _did_fusion = True
+                if not _did_fusion:
+                    out = cv.resize(nir_src, display_size, interpolation=cv.INTER_LINEAR)
                 if not thermal_proc.is_ready:
                     cv.putText(out, f"BG warming... {thermal_proc.warmup_pct}%",
                                (10, 48), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
@@ -1406,7 +1479,9 @@ def main() -> None:
             if glare_nir or glare_th:
                 _l_cap = min(_l_cap, int(opt_cfg_runtime["display_l_max_when_glare"]))
             if _dgm == "luma_only":
-                out = display_luminance_cap_bgr(out, l_max=_l_cap)
+                _skip_luma_cap = bool(cfg.get("display_luma_cap_glare_gate", False)) and not (glare_nir or glare_th)
+                if not _skip_luma_cap:
+                    out = display_luminance_cap_bgr(out, l_max=_l_cap)
             else:
                 grade_params = dict(env_display_grade) if env_display_grade else {}
                 grade_params["l_max"] = _l_cap
@@ -1422,25 +1497,6 @@ def main() -> None:
                 f"{fps_before_est:.2f} after={fps_after:.2f} "
                 f"(jerk_gate~{jerk_saved_ms:.3f}ms/frame est.)"
             )
-
-        _skew_on = bool(cfg.get("stream_skew_compute_enable", True))
-        skew_ms = None
-        if _skew_on:
-            _tm = thermal_cap.get_last_mono()
-            _nm = nir_cap.get_last_mono()
-            if _tm is not None and _nm is not None:
-                skew_ms = abs(_tm - _nm) * 1000.0
-            if bool(cfg.get("opt_disable_s6_quality_gate", False)):
-                skew_quality, skew_ema_ms, skew_state_changed = "GOOD", None, False
-            else:
-                skew_quality, skew_ema_ms, skew_state_changed = skew_gate.update(skew_ms)
-                if skew_state_changed:
-                    _opt_log(
-                        bool(cfg.get("debug", False)),
-                        f"S6 quality -> {skew_quality} (ema={skew_ema_ms:.2f}ms, instant={0.0 if skew_ms is None else skew_ms:.2f}ms)",
-                    )
-        else:
-            skew_quality, skew_ema_ms, skew_state_changed = "GOOD", None, False
 
         _hud_bear = bool(cfg.get("hud_bearing_enabled", True))
         if _hud_bear:
@@ -1493,8 +1549,6 @@ def main() -> None:
             glare_nir=glare_nir,
             glare_th=glare_th,
             thermal_is_ready=thermal_proc.is_ready if mode in ("thermal", "fusion") else True,
-            stream_skew_ms=skew_ms,
-            skew_quality=skew_quality,
             env_class=_stable_env_class,
             optical_bucket=_bucket,
         )
@@ -1516,7 +1570,6 @@ def main() -> None:
                     glare_nir=glare_nir, glare_th=glare_th,
                     soft_motion_active=soft_motion_active, cfg=cfg,
                     env_stable_for_hud=env_stable_for_hud,
-                    skew_quality=skew_quality, skew_ms=skew_ms,
                     phase1_alert_enabled=phase1_alert_enabled,
                     sector_alert_text=sector_alert_text,
                     phase1_e1_enabled=phase1_e1_enabled,
@@ -1540,7 +1593,6 @@ def main() -> None:
                 glare_nir=glare_nir, glare_th=glare_th,
                 soft_motion_active=soft_motion_active, cfg=cfg,
                 env_stable_for_hud=env_stable_for_hud,
-                skew_quality=skew_quality, skew_ms=skew_ms,
                 phase1_alert_enabled=phase1_alert_enabled,
                 sector_alert_text=sector_alert_text,
                 phase1_e1_enabled=phase1_e1_enabled,
@@ -1588,9 +1640,6 @@ def main() -> None:
                 tag_parts.append("E1:OFF")
             if tag_parts:
                 cv.putText(out, "[" + " ".join(tag_parts) + "]", (8, hud_y), cv.FONT_HERSHEY_SIMPLEX, 0.42, (180, 220, 255), 1)
-            if _skew_on and skew_quality != "GOOD":
-                cv.putText(out, f"[SYNC {skew_quality}]", (8, hud_y + 20), cv.FONT_HERSHEY_SIMPLEX, 0.42, (120, 210, 255), 1)
-
             if _hud_bear:
                 _cx, _cy = _ww // 2, _hh // 2
                 cv.line(out, (_cx - 18, _cy), (_cx + 18, _cy), (0, 220, 255), 1)
@@ -1603,12 +1652,6 @@ def main() -> None:
                 _bh = f"{bear_h:+.2f}"
                 _bv = f"{bear_v:+.2f}"
                 _put_right(f"A1 dH={_bh} dV={_bv}", 44, (200, 230, 255))
-            if _skew_on:
-                if skew_ms is not None:
-                    _sk_disp = f"{skew_ms:.2f} ms/{skew_quality}"
-                else:
-                    _sk_disp = "n/a"
-                _put_right(f"S6 skew {_sk_disp}", 66, (160, 255, 200))
 
         # ML inference debug overlay (only when inference active and debug flag set)
         if _ml_inference_active and _ml_shared_result is not None and bool(cfg.get("debug", False)):
@@ -1632,7 +1675,8 @@ def main() -> None:
         with _stage_profiler("display"):
             cv.imshow("SmartBinocular", out)
 
-        if _ml_log_enabled:
+        # Update regardless of log guard: inference also reads prev_env_class and must not see a stale 0.
+        if _ml_log_enabled or _ml_inference_active:
             _prev_ml_env_int = int(ENV_CLASS_TO_INT.get(env_stable_for_hud, ENV_INT_UNKNOWN))
 
     if ml_logger is not None:

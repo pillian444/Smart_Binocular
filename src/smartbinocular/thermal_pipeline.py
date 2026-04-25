@@ -71,6 +71,8 @@ def thermal_agc(frame: np.ndarray, low_pct: float = 2.0, high_pct: float = 98.0)
 
 def thermal_edge_enhance(frame: np.ndarray, strength: float = 0.2) -> np.ndarray:
     """Light Laplacian edge enhancement on thermal grayscale."""
+    if abs(strength) < 1e-6:
+        return frame
     lap = cv.Laplacian(frame.astype(np.float32), cv.CV_32F, ksize=3)
     return np.clip(frame.astype(np.float32) + strength * np.abs(lap), 0, 255).astype(np.uint8)
 
@@ -255,24 +257,30 @@ class KalmanThermalBackground:
 
 
 class ThermalProcessor:
-    """Full thermal stack: 3DNR → background → heat map / fg mask → detect branch + display branch."""
+    """Full thermal stack: 3DNR → background → heat map / fg mask → display branch.
+
+    Matches ``legacy/final_fusion`` when ``use_kalman_background`` is False: EMA cold-frame
+    :class:`ThermalBackgroundModel`, and heat/foreground from **denoised** only (not anti-glare
+    or detail-mix paths).
+    """
 
     def __init__(
         self,
         warmup: int = 40,
         anti_glare: bool = True,
         *,
+        use_kalman_background: bool = False,
         display_anti_glare: bool = True,
         thermal_high_pct: float = 99.0,
         thermal_saturate_at: float = 240.0,
         thermal_gamma: float = 0.74,
-        thermal_floor: float = 2.0,
+        thermal_floor: float = 3.0,
         thermal_fg_threshold: float = 18.0,
-        thermal_fg_max_ratio: float = 0.8,
+        thermal_fg_max_ratio: float = 0.5,
         thermal_edge_strength: float = 0.2,
         thermal_agc_low_pct: float = 2.0,
         thermal_agc_high_pct: float = 98.0,
-        detail_preserve_detect: bool = True,
+        detail_preserve_detect: bool = False,
         detect_raw_mix: float = 0.55,
         detail_grad_threshold: float = 9.0,
         detail_threshold_relax: float = 3.0,
@@ -284,8 +292,14 @@ class ThermalProcessor:
         bilateral_sigma_space: float = 5.0,
     ):
         self.temporal = ThermalTemporalFilter(alpha=float(thermal_3dnr_alpha))
-        # Kalman background replaces EMA cold-frame warmup — converges within a few frames.
-        self.bg = KalmanThermalBackground(warmup_frames=warmup, adaptive_rate=0.005)
+        self._use_kalman_bg = bool(use_kalman_background)
+        if self._use_kalman_bg:
+            self.bg = KalmanThermalBackground(warmup_frames=warmup, adaptive_rate=0.005)
+        else:
+            self.bg = ThermalBackgroundModel(
+                warmup_frames=int(max(1, warmup)),
+                adaptive_rate=0.005,
+            )
         self.anti_glare_enabled = anti_glare
         # When False, skip per-pixel gamma on the AGC display path only (3DNR + edge still run).
         self.display_anti_glare = bool(display_anti_glare)
@@ -368,23 +382,61 @@ class ThermalProcessor:
 
     @property
     def warmup_pct(self) -> int:
-        return min(100, int(self.bg.frame_count / self.bg.warmup_frames * 100))
+        wf = int(getattr(self.bg, "warmup_frames", 40))
+        if wf < 1:
+            wf = 1
+        return min(100, int(self.bg.frame_count / wf * 100))
 
     def process(
-        self, raw_frame: np.ndarray
+        self, raw_frame: np.ndarray, *, compute_enhanced: bool = True
     ) -> tuple:
         """Return ``(denoised, enhanced, heat_map, fg_mask)``.
 
         - ``denoised``: 3DNR output only (smooth, low background noise).
-        - ``enhanced``: optional bilateral on denoised, then AGC + edge enhance (display path).
-        - ``heat_map``: hot-vs-background gradient for fusion overlay.
-        - ``fg_mask``: binary foreground for detection / warping.
+        - ``enhanced``: bilateral→AGC→edge display path; ``None`` when ``compute_enhanced=False``.
+        - ``heat_map`` / ``fg_mask``: from **denoised** vs. cold background (``final_fusion`` parity).
+          Optional detail branch (when ``detail_preserve_detect``) only updates HUD telemetry.
 
-        Call once per new thermal sample when ``main`` does not reuse cached outputs.
+        Pass ``compute_enhanced=False`` in fusion mode — the display path is unused there.
         """
         denoised = self.temporal.process(raw_frame)
         self.bg.update(denoised)
 
+        if not compute_enhanced:
+            enhanced = None
+        else:
+            if self.bilateral_display_enable:
+                display_src = cv.bilateralFilter(
+                    denoised,
+                    self.bilateral_d,
+                    self.bilateral_sigma_color,
+                    self.bilateral_sigma_space,
+                )
+            else:
+                display_src = denoised
+            agc = thermal_agc(display_src, low_pct=self.thermal_agc_low_pct, high_pct=self.thermal_agc_high_pct)
+            agc = (
+                thermal_anti_glare(
+                    agc,
+                    high_pct=self.thermal_high_pct,
+                    saturate_at=self.thermal_saturate_at,
+                    gamma=self.thermal_gamma,
+                )
+                if self.anti_glare_enabled and self.display_anti_glare
+                else agc
+            )
+            enhanced = thermal_edge_enhance(agc, strength=self.thermal_edge_strength)
+        # Heat and fg match legacy: same denoised frame as background update (not anti-glare / detail mix).
+        heat_map = self.bg.get_heat_map(denoised, floor=float(self.thermal_floor))
+        fg_mask = self.bg.get_foreground_mask(
+            denoised,
+            threshold=self.thermal_fg_threshold,
+            min_area=12,
+            max_fg_ratio=self.thermal_fg_max_ratio,
+            morph_kernel_size=5,
+            open_iterations=2,
+            close_iterations=1,
+        )
         if self.detail_preserve_detect:
             detect_mix = cv.addWeighted(
                 raw_frame.astype(np.float32),
@@ -396,65 +448,11 @@ class ThermalProcessor:
             detect_src = np.clip(detect_mix, 0, 255).astype(np.uint8)
             gx = cv.Sobel(detect_src, cv.CV_32F, 1, 0, ksize=3)
             gy = cv.Sobel(detect_src, cv.CV_32F, 0, 1, ksize=3)
-            grad_mag = cv.magnitude(gx, gy)
-            grad_mean = float(np.mean(grad_mag))
-            detail_mode = grad_mean >= self.detail_grad_threshold
-            self.last_detail_grad_mean = grad_mean
-            self.last_detail_mode_active = detail_mode
-            morph_kernel = 3
-            open_iters = 0 if detail_mode else 1
-            close_iters = 1
-            fg_threshold = max(8.0, self.thermal_fg_threshold - (self.detail_threshold_relax if detail_mode else 0.0))
+            self.last_detail_grad_mean = float(np.mean(cv.magnitude(gx, gy)))
+            self.last_detail_mode_active = self.last_detail_grad_mean >= self.detail_grad_threshold
         else:
-            detect_src = denoised
             self.last_detail_grad_mean = 0.0
             self.last_detail_mode_active = False
-            morph_kernel = 3
-            open_iters = 1
-            close_iters = 1
-            fg_threshold = self.thermal_fg_threshold
-
-        d_for_detect = (
-            thermal_anti_glare(
-                detect_src,
-                high_pct=self.thermal_high_pct,
-                saturate_at=self.thermal_saturate_at,
-                gamma=self.thermal_gamma,
-            )
-            if self.anti_glare_enabled and self.detect_use_anti_glare
-            else detect_src
-        )
-        if self.bilateral_display_enable:
-            display_src = cv.bilateralFilter(
-                denoised,
-                self.bilateral_d,
-                self.bilateral_sigma_color,
-                self.bilateral_sigma_space,
-            )
-        else:
-            display_src = denoised
-        agc = thermal_agc(display_src, low_pct=self.thermal_agc_low_pct, high_pct=self.thermal_agc_high_pct)
-        agc = (
-            thermal_anti_glare(
-                agc,
-                high_pct=self.thermal_high_pct,
-                saturate_at=self.thermal_saturate_at,
-                gamma=self.thermal_gamma,
-            )
-            if self.anti_glare_enabled and self.display_anti_glare
-            else agc
-        )
-        enhanced = thermal_edge_enhance(agc, strength=self.thermal_edge_strength)
-        heat_map = self.bg.get_heat_map(d_for_detect, floor=self.thermal_floor)
-        fg_mask = self.bg.get_foreground_mask(
-            d_for_detect,
-            threshold=fg_threshold,
-            min_area=12,
-            max_fg_ratio=self.thermal_fg_max_ratio,
-            morph_kernel_size=morph_kernel,
-            open_iterations=open_iters,
-            close_iterations=close_iters,
-        )
         return denoised, enhanced, heat_map, fg_mask
 
 

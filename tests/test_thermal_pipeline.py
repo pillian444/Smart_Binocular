@@ -1,4 +1,4 @@
-"""P1-G: Tests for thermal_pipeline — Kalman BG convergence, ThermalProcessor shape contract."""
+"""P1-G: Tests for thermal_pipeline — Kalman BG, EMA warmup, ThermalProcessor shape contract."""
 
 from __future__ import annotations
 
@@ -71,8 +71,18 @@ class TestThermalProcessor:
         proc = ThermalProcessor()
         assert not proc.is_ready
 
-    def test_ready_after_first_process(self):
-        proc = ThermalProcessor()
+    def test_ready_after_ema_warmup(self):
+        """Default uses EMA cold-frame: needs ``warmup`` identical frames before ``is_ready``."""
+        w = 3
+        proc = ThermalProcessor(warmup=w, use_kalman_background=False)
+        for _ in range(w - 1):
+            proc.process(_frame(100))
+            assert not proc.is_ready
+        proc.process(_frame(100))
+        assert proc.is_ready
+
+    def test_ready_after_first_process_kalman(self):
+        proc = ThermalProcessor(use_kalman_background=True)
         proc.process(_frame(100))
         assert proc.is_ready
 
@@ -96,17 +106,18 @@ class TestThermalProcessor:
         assert enhanced.shape == raw.shape
         assert enhanced.dtype == np.uint8
 
-    def test_heat_map_shape_after_first_frame(self):
-        """KalmanThermalBackground is ready after frame 1, so heat_map must be non-None."""
-        proc = ThermalProcessor()
-        raw = _frame(128)
-        _, _, heat_map, _ = proc.process(raw)
+    def test_heat_map_shape_after_ema_warmup(self):
+        w = 3
+        proc = ThermalProcessor(warmup=w, use_kalman_background=False)
+        for _ in range(w):
+            _, _, heat_map, _ = proc.process(_frame(128))
         assert heat_map is not None
-        assert heat_map.shape == raw.shape
+        assert heat_map.shape == (62, 80)
 
-    def test_fg_mask_shape_after_first_frame(self):
-        proc = ThermalProcessor()
-        raw = _frame(128)
-        _, _, _, fg_mask = proc.process(raw)
+    def test_fg_mask_shape_after_ema_warmup(self):
+        w = 3
+        proc = ThermalProcessor(warmup=w, use_kalman_background=False)
+        for _ in range(w):
+            _, _, _, fg_mask = proc.process(_frame(128))
         assert fg_mask is not None
-        assert fg_mask.shape == raw.shape
+        assert fg_mask.shape == (62, 80)

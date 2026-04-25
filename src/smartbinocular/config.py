@@ -69,7 +69,6 @@ CONFIG: Dict[str, Any] = {
     "opt_profile": "handheld_pan",   # baseline | static_scan | handheld_pan | high_glare
     "opt_disable_profiles": False,
     "opt_haze_preset": False,
-    "opt_disable_s6_quality_gate": False,
     # When True, merge :data:`RPI_THROUGHPUT_DEFAULTS` in ``main`` (after CLI) for RPi field fps.
     "rpi_throughput": True,
     # When True, also merge :data:`RPI_THROUGHPUT_MAX_DEFAULTS` (aggressive fusion / cache / NIR / thermal cuts).
@@ -81,9 +80,7 @@ CONFIG: Dict[str, Any] = {
     "nir_enhancer_proc_h": 240,
     # Odd min/max filter half-width in HybridNIR (3 is cheaper than 5).
     "nir_enhancer_patch_size": 5,
-    # S6: skip ``get_last_mono`` skew and skew HUD when False (faster; metrics get ``None`` skew).
-    "stream_skew_compute_enable": True,
-    # A1: skip bearing, crosshair, and right HUD bearing / skew text when False.
+    # A1: skip bearing, crosshair, and right HUD bearing text when False.
     "hud_bearing_enabled": True,
     # ``full`` = LAB grade + L cap; ``luma_only`` = single L cap (Tier S4) without color grade.
     "display_grade_mode": "full",  # full | luma_only
@@ -155,8 +152,8 @@ CONFIG: Dict[str, Any] = {
     "nir_schmitt_raw_on": 30.0,
     "nir_schmitt_dim_on": 18.0,
     # Thermal temporal smoothing. 0.78 was too slow to respond at 9 fps (time-constant ~500 ms).
-    # Reduced to 0.72 (time-constant ~360 ms): still smooth but more responsive to moving objects.
-    "thermal_3dnr_alpha": 0.72,
+    # ``legacy/final_fusion`` uses 0.65; slightly higher values trade smoothness vs lag.
+    "thermal_3dnr_alpha": 0.65,
     # After 3DNR, only the enhanced branch (AGC/EE) — not used for detect_src / heat_map / fg_mask.
     # Off on RPi: ``bilateralFilter`` on 80×62 is a measurable chunk of ``thermal_proc``.
     "thermal_bilateral_display_enable": False,
@@ -164,18 +161,25 @@ CONFIG: Dict[str, Any] = {
     "thermal_bilateral_sigma_color": 15.0,
     "thermal_bilateral_sigma_space": 5.0,
     # Foreground mask: if morph-cleaned FG covers more than this fraction of 80×62, mask is zeroed.
-    # 0.8 allows large hands without killing overlay (legacy 0.5 in code default was stricter).
-    "thermal_fg_max_ratio": 0.8,
+    # ``legacy/final_fusion`` uses 0.5.
+    "thermal_fg_max_ratio": 0.5,
     # False-color LUT for thermal + fusion heatmap: numpy index into a precomputed table (no applyColorMap).
     # 32|64|128|256 — lower reduces work slightly and can add mild banding.
     "thermal_colormap_levels": 256,
     # Heatmap upscale: linear is cheaper than cubic (fusion overlay).
     "fusion_heatmap_interpolation": "linear",  # "linear" | "cubic" | "nearest"
-    # Tighter, cheaper mask softening than legacy 15×15 @ sigma 4.
-    "fusion_mask_blur_ksize": 9,
+    # ``legacy/final_fusion``: GaussianBlur(7, 7, 2.0) on warped fg mask.
+    "fusion_mask_blur_ksize": 7,
     "fusion_mask_blur_sigma": 2.0,
     # Skip a second edge-enhance on the heatmap before colormap (saves a Laplacian on small map).
     "fusion_skip_heatmap_display_edge_enhance": True,
+    # "fg_mask" matches ``legacy/final_fusion`` overlay. "gradient" heat-weights alpha without binary gating.
+    "fusion_overlay_mode": "fg_mask",
+    # In gradient mode: scales warped heat norm before multiplying user alpha (legacy default 0.6).
+    "fusion_thermal_base_alpha": 0.6,
+    # Warp/blend NIR space at (scale × nir_w/h) then upscale to display — fewer warp pixels, lower variance vs full res.
+    # 1.0 = legacy full-res warp; 0.5–0.85 typical on RPi when set via throughput defaults.
+    "fusion_warp_work_scale": 1.0,
     # HybridNIREnhancer: recompute dark/bright/weight only every N frames.
     "nir_hybrid_update_rate": 10,
     # Stabilization before Tier-S grading. ``off`` = passthrough (fastest; no handheld smoothing).
@@ -200,8 +204,10 @@ CONFIG: Dict[str, Any] = {
     "ML_INFERENCE_ENABLED": True,
     "ML_INFERENCE_INTERVAL": 15,  # run inference every N frames (decoupled from ML_LOG_INTERVAL)
     # ── ML routing (NIR optical bucket dispatch) ─────────────────────────────
-    "ml_confidence_threshold": 0.62,         # primary: minimum top-1 confidence to use ML label
-    "ml_secondary_confidence_threshold": 0.20,  # secondary: minimum top-2 confidence for compositor hint; below this, top-2 is treated as noise
+    # Top-1: docs/tables/ML_GATE_RATIONALE.md — threshold_sweep on from_logs_test: τ=0.62 → macro F1 (night) 0.9835; abstain 12.8%. Optional 0.65: F1 0.9866, abstain 14.9%.
+    "ml_confidence_threshold": 0.62,
+    # Top-2: secondary_threshold_sweep + compose; p90(p2 | p1≥0.62)≈0.20 on same hold-out → natural gate. τ2=0.22 → ~3.4% frames with hint vs ~4.7% at 0.20.
+    "ml_secondary_confidence_threshold": 0.20,
     # ── ML posterior EMA (smooths per-class probabilities before MLTop2) ─────
     # Smooths the full per-class probability vector before deriving MLTop2.
     # alpha=1.0 disables EMA (passthrough). Resolved via ENV_CLASS_TO_INT in MLInferenceThread.
@@ -222,7 +228,6 @@ CONFIG: Dict[str, Any] = {
 
 # Merged over ``CONFIG`` (shallow) when ``rpi_throughput`` is True in ``main``.
 RPI_THROUGHPUT_DEFAULTS: Dict[str, Any] = {
-    "stream_skew_compute_enable": False,
     "hud_bearing_enabled": False,
     "display_grade_mode": "luma_only",
     "thermal_display_glare_suppression": False,
@@ -232,25 +237,26 @@ RPI_THROUGHPUT_DEFAULTS: Dict[str, Any] = {
     "lean_disable_lk": True,
     "lean_disable_e1": True,
     "lean_disable_mad": True,
-    # ML stays on; widen interval slightly if needed on device.
-    "ML_INFERENCE_INTERVAL": 20,
+    "ML_INFERENCE_INTERVAL": 15,
 }
 
 # Merged in ``main`` when ``rpi_throughput_max`` is True (after :data:`RPI_THROUGHPUT_DEFAULTS` if
 # ``rpi_throughput`` is also set — order: throughput base, then max overlay).
 RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "framecache_small_max_side": 96,
-    # Mask softening: ksize < 3 skips GaussianBlur on fg mask in fusion.
-    "fusion_mask_blur_ksize": 0,
-    "fusion_mask_blur_sigma": 0.0,
+    "fusion_mask_blur_ksize": 7,
+    "fusion_mask_blur_sigma": 2.0,
     "fusion_heatmap_interpolation": "nearest",
     "nir_hybrid_update_rate": 20,
     "nir_enhancer_detail_strength": 0.0,
     "nir_enhancer_patch_size": 3,
     "thermal_display_edge_strength": 0.0,
     "env_classification_interval": 30,
-    "ML_INFERENCE_INTERVAL": 30,
+    "ML_INFERENCE_INTERVAL": 15,
     "thermal_colormap_levels": 64,
+    "fusion_warp_work_scale": 0.75,
+    # Skip the BGR↔LAB luma cap when no glare detected (~63% of dark-night frames).
+    "display_luma_cap_glare_gate": True,
 }
 
 
@@ -298,8 +304,8 @@ def resolve_optimization_profile(profile: str, haze_preset: bool, profiles_enabl
         "display_l_max_when_glare": int(TIER_S_DISPLAY_L_MAX_WHEN_GLARE),
         "temporal_prev_weight": float(TIER_S_GLARE_TEMPORAL_PREV_WEIGHT),
         "fusion_alpha_boost": 0.0,
-        "thermal_floor": 2.0,
-        "thermal_fg_threshold": 16.0,
+        "thermal_floor": 3.0,
+        "thermal_fg_threshold": 18.0,
         "thermal_edge_strength": 0.2,
         "thermal_agc_low_pct": 2.0,
         "thermal_agc_high_pct": 98.0,

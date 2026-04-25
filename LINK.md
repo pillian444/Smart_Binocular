@@ -1,7 +1,7 @@
 # References and Links — Smart Binocular (IEEE Style)
 
-**Document version:** 2026-04-17 (rev. 4 — adds [36]–[65] from `research_report_20260415_env_policy_branching_optical_v4.md`)  
-**Scope:** Sources cited or implied in `docs/ALGORITHMS_DETAILED.md`, `docs/ALGORITHM_INTEGRATION_TIERS.md`, `smart_binocular/fusion_advanced.py`, and `smart_binocular/MODES_ALGORITHMS.md`, plus the LearnOpenCV tutorial requested by the project; **additionally**, Cursor research threads and `weekly_report.md` (Apr. 2026) on NIRGB–GS (3D Gaussian Splatting + NIR), lightweight IR enhancement (CLAHE, RGF, FPGA implementations), Retinex surveys, IR–visible fusion, the LLVIP dataset, IMX290 / NIR-channel labeling for training, and `docs/DATASET_LOCAL_STATUS.md` (including the optional Kaggle *Landscape image colorization* dataset [35]); **additionally**, `docs/research_report_20260415_env_policy_branching_optical_v4.md` (ENV optical buckets A–F, DCP/dehaze, rain median, multi-label CC, temporal stabilization) — bibliography entries [36]–[65] below.  
+**Document version:** 2026-04-28 (rev. 6 — §IV/§V retargeted to `docs/PIPELINE_EVIDENCE_REGISTER.md`; `ALGORITHMS_DETAILED.md` and `ALGORITHM_INTEGRATION_TIERS.md` consolidated into register)  
+**Scope:** Sources cited or implied in `docs/PIPELINE_EVIDENCE_REGISTER.md` (Parts B–D; consolidates the former `ALGORITHMS_DETAILED.md` and `ALGORITHM_INTEGRATION_TIERS.md`), `smart_binocular/fusion_advanced.py`, and `smart_binocular/MODES_ALGORITHMS.md`, plus the LearnOpenCV tutorial requested by the project; **additionally**, Cursor research threads and `weekly_report/` (Apr. 2026) on NIRGB–GS (3D Gaussian Splatting + NIR), lightweight IR enhancement (CLAHE, RGF, FPGA implementations), Retinex surveys, IR–visible fusion, the LLVIP dataset, IMX290 / NIR-channel labeling for training, and `docs/DATASET_LOCAL_STATUS.md` (including the optional Kaggle *Landscape image colorization* dataset [35]); **additionally**, `docs/research_report_20260415_env_policy_branching_optical_v4.md` (ENV optical buckets A–F, DCP/dehaze, rain median, multi-label CC, temporal stabilization) — bibliography entries [36]–[65]; **additionally**, `docs/research_report_20260421_thesis_improvement.md` (RF calibration, ECE/reliability, BRISQUE/NIQE, SMOTE/imbalance, KAIST benchmark, Kalman tutorial, RPi OpenCV notes) — entries [66]–[77] below.  
 **Citation style:** IEEE Transactions reference list conventions — initials + surname, *italic* journal/book, `vol.`, `no.`, `pp.`, month abbrev., year, `doi:` or arXiv ID; online sources use *[Online]* and *Available:*.
 
 ---
@@ -28,13 +28,13 @@
 
 [6] J. Liang *et al.*, “SwinIR: Image restoration using swin transformer,” in *Proc. IEEE/CVF Int. Conf. Comput. Vis. Workshops (ICCVW)*, 2021, pp. 1833–1844, doi: 10.1109/ICCVW54120.2021.00201. Preprint: *arXiv:2108.10257*. [Online]. Available: https://arxiv.org/abs/2108.10257
 
-[7] Z. Liu *et al.*, “Swin transformer: Hierarchical vision transformer using shifted windows,” in *Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)*, 2021, pp. 10012–10022, doi: 10.1109/ICCV48922.2021.00986. (Architecture background for Swin-based denoising discussion in `ALGORITHMS_DETAILED.md` §6.)
+[7] Z. Liu *et al.*, “Swin transformer: Hierarchical vision transformer using shifted windows,” in *Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)*, 2021, pp. 10012–10022, doi: 10.1109/ICCV48922.2021.00986. (Architecture background for Swin-based denoising; see `docs/PIPELINE_EVIDENCE_REGISTER.md` §C for implemented algorithms.)
 
 [8] J. Veraart *et al.*, “Denoising of diffusion MRI using random matrix theory,” *Neuroimage*, vol. 142, pp. 394–406, Nov. 2016, doi: 10.1016/j.neuroimage.2016.08.016.
 
 [9] O. Barnich and M. Van Droogenbroeck, “ViBe: A universal background subtraction algorithm for video sequences,” *IEEE Trans. Image Process.*, vol. 20, no. 6, pp. 1709–1724, Jun. 2011, doi: 10.1109/TIP.2010.2101613.
 
-[10] J. F. Henriques, R. Caseiro, P. Martins, and J. Batista, “High-speed tracking with kernelized correlation filters,” *IEEE Trans. Pattern Anal. Mach. Intell.*, vol. 37, no. 3, pp. 583–596, Mar. 2015, doi: 10.1109/TPAMI.2014.2345390. (KCF; used in `ALGORITHMS_DETAILED.md` §3.)
+[10] J. F. Henriques, R. Caseiro, P. Martins, and J. Batista, “High-speed tracking with kernelized correlation filters,” *IEEE Trans. Pattern Anal. Mach. Intell.*, vol. 37, no. 3, pp. 583–596, Mar. 2015, doi: 10.1109/TPAMI.2014.2345390. (KCF; cited as full tracking alternative; not implemented in the RPi4 pipeline — see `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.)
 
 [11] R. E. Kalman, “A new approach to linear filtering and prediction problems,” *J. Basic Eng.*, vol. 82, no. 1, pp. 35–45, Mar. 1960, doi: 10.1115/1.3662552. (Standard Kalman filter; §9.3.)
 
@@ -132,9 +132,33 @@
 
 [65] R. Raskar, A. Ilie, and J. Yu, “Image fusion for context enhancement and video surrealism,” in *Proc. Int. Symp. Non-Photorealistic Animation Rendering (NPAR)*, 2004, pp. 85–152, doi: 10.1145/987657.987669. [Online]. Available: https://doi.org/10.1145/987657.987669
 
+[66] A. Niculescu-Mizil and R. Caruana, “Predicting good probabilities with supervised learning,” in *Proc. 22nd Int. Conf. Mach. Learn. (ICML)*, Bonn, Germany, 2005, pp. 625–632.
+
+[67] C. Leys *et al.*, “Detecting outliers: Do not use standard deviation around the mean, use absolute deviation around the median,” *J. Experimental Social Psychology*, vol. 49, no. 4, pp. 764–766, Jul. 2013, doi: 10.1016/j.jesp.2013.03.013.
+
+[68] S. M. Pizer *et al.*, “Adaptive histogram equalization and its variations,” *Computer Vision, Graphics, and Image Processing*, vol. 39, no. 3, pp. 355–368, Sep. 1987, doi: 10.1016/0734-189X(87)90116-X.
+
+[69] A. Mittal, A. K. Moorthy, and A. C. Bovik, “No-reference image quality assessment in the spatial domain,” *IEEE Trans. Image Process.*, vol. 21, no. 12, pp. 4695–4708, Dec. 2012, doi: 10.1109/TIP.2012.2214050.
+
+[70] A. Mittal, R. Soundararajan, and A. C. Bovik, “Making a ‘completely blind’ image quality analyzer,” *IEEE Signal Process. Lett.*, vol. 20, no. 3, pp. 209–212, Mar. 2013, doi: 10.1109/LSP.2012.2227726.
+
+[71] N. V. Chawla *et al.*, “SMOTE: synthetic minority over-sampling technique,” *J. Artificial Intelligence Res.*, vol. 16, pp. 321–357, 2002. [Online]. Available: https://www.jair.org/index.php/jair/article/view/10300
+
+[72] S. Hwang *et al.*, “Multispectral pedestrian detection: Benchmark dataset and baseline,” in *Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)*, 2015, pp. 1037–1045, doi: 10.1109/CVPR.2015.7299082.
+
+[73] G. Welch and G. Bishop, “An introduction to the Kalman filter,” Tech. Rep. TR 95-041, Dept. Computer Sci., Univ. North Carolina, Chapel Hill, NC, USA, Jul. 2006 (rev. of 1995). [Online]. Available: https://www.cs.unc.edu/~welch/media/pdf/kalman_intro.pdf
+
+[74] scikit-learn developers, “Probability calibration,” in *scikit-learn User Guide*, Accessed: Apr. 28, 2026. [Online]. Available: https://scikit-learn.org/stable/modules/calibration.html
+
+[75] A. Rosebrock, “Optimizing OpenCV on the Raspberry Pi,” *PyImageSearch*, Oct. 9, 2017. [Online]. Available: https://pyimagesearch.com/2017/10/09/optimizing-opencv-on-the-raspberry-pi/
+
+[76] C. Feng *et al.*, “IQA-PyTorch: PyTorch Toolbox for Image Quality Assessment,” GitHub repository, Accessed: Apr. 28, 2026. [Online]. Available: https://github.com/chaofengc/IQA-PyTorch
+
+[77] Y. Zhang *et al.*, “Advances and challenges in infrared-visible image fusion: A comprehensive review,” *Artificial Intelligence Review*, vol. 58, no. 3, 2025, Art. no. 75, doi: 10.1007/s10462-025-11426-0. [Online]. Available: https://doi.org/10.1007/s10462-025-11426-0
+
 ---
 
-## III. Software, APIs, and non-paper sources (`ALGORITHM_INTEGRATION_TIERS.md`)
+## III. Software, APIs, and non-paper sources
 
 These are **not** peer-reviewed articles; cite as manuals, **dataset repositories** (e.g. Kaggle [35]), or online resources.
 
@@ -148,43 +172,62 @@ These are **not** peer-reviewed articles; cite as manuals, **dataset repositorie
 
 [25] Raspberry Pi Ltd., *vcgencmd* and system metrics (throttle, voltage), in *Raspberry Pi Documentation*, Accessed: Apr. 10, 2026. [Online]. Available: https://www.raspberrypi.com/documentation/computers/os.html
 
-[26] Internal project artifact: Cursor chat transcript ID `53b7de6c-0fde-4abd-94a2-7683e6b759a6` (used to reconstruct tier priorities in `ALGORITHM_INTEGRATION_TIERS.md`; **not** a citable academic source.)
+[26] Internal project artifact: Cursor chat transcript ID `53b7de6c-0fde-4abd-94a2-7683e6b759a6` (used to reconstruct integration tier priorities; **not** a citable academic source. See `docs/PIPELINE_EVIDENCE_REGISTER.md` §D for current integration parameters.)
 
 [35] theblackmamba31, “Landscape image colorization,” *Kaggle* dataset repository, Accessed: Apr. 15, 2026. [Online]. Available: https://www.kaggle.com/datasets/theblackmamba31/landscape-image-colorization (Optional offline data; listed in `docs/DATASET_LOCAL_STATUS.md` and `data/README.md`.)
 
 ---
 
-## IV. Cross-index: `ALGORITHMS_DETAILED.md` section → references
+## IV. Cross-index: pipeline algorithms → references
 
-| Section | Topic | Primary refs |
-|---------|--------|--------------|
-| §1 TESS | Temporal energy selective scaling | [1] |
-| §2 δ-GLMB / TBD thermal | Pixel likelihood, RFS framing | [2] |
-| §3 IRSDT | CNN + KCF + Kalman | [3], [10], [11] |
-| §4 BP-FPN | Gradient-driven FPN, IRSTD motion | [4] |
-| §5 NeurSTT | Neural spatio-temporal tensor | [5] |
-| §6 Swin denoise | Swin / U-Net style IR denoise | [6], [7] |
-| §7 MP-PCA / NORDIC | Marchenko–Pastur, patch PCA | [8] |
-| §8 ViBe | Background subtraction | [9] |
-| §9 TMF / CFAR / Kalman | SCR, temporal variance, tracking | [11] |
-| §10 Monocular range / bearing | Pinhole geometry, SLAM caveat | (standard texts; optional: Hartley & Zisserman *Multiple View Geometry*) |
-| NIR night enhancement | Bright/dark channel, tutorial | [12]–[14], [18] |
-| NIR / IR: lightweight enhancement & surveys (research threads) | CLAHE+RGF FPGA [28], lightweight IR FPGA [29], IR survey [30], Retinex survey [31], low-complexity Retinex [32], multiscale IR–vis fusion [33] | [28]–[33] |
-| NIRGB–GS (3D Gaussian Splatting + NIR; not real-time RPi default) | Scene reconstruction / novel views; compare cost vs. classical NIR path | [27] |
-| Visible–IR pairs, `nir_channel` in `train_classifier.py` | LLVIP dataset | [34] |
-| Landscape grayscale–color / colorization (optional) | Kaggle dataset | [35] |
-| `fusion_advanced.py` docstring | YOLO-thermal edge, Retinex, CLAHE | [17], [16], [15] |
+> **Note (2026-04-25):** The files `docs/ALGORITHMS_DETAILED.md` and
+> `docs/ALGORITHM_INTEGRATION_TIERS.md` referenced by earlier versions of this
+> cross-index did not exist in the repository. Their content has been consolidated
+> into `docs/PIPELINE_EVIDENCE_REGISTER.md` (Parts B–C for algorithms, Part D for
+> integration parameters). The table below retargets all entries to the register.
+
+| Algorithm / topic | Register section | Primary refs |
+|-------------------|-----------------|--------------|
+| TESS — temporal energy selective scaling | Part C (not implemented; literature survey only) | [1] |
+| δ-GLMB / TBD thermal | Part C (not implemented) | [2] |
+| IRSDT — CNN + KCF + Kalman | Part C (not implemented) | [3], [10], [11] |
+| BP-FPN — gradient-driven FPN | Part C (not implemented) | [4] |
+| NeurSTT — neural spatio-temporal tensor | Part C (not implemented) | [5] |
+| Swin denoise / U-Net style IR | Part C (not implemented on RPi4) | [6], [7] |
+| MP-PCA / NORDIC | Part C (not implemented) | [8] |
+| ViBe background subtraction | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.6 (Kalman preferred; ViBe cited as full alternative) | [9] |
+| Kalman filter (thermal background) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.6, §D.7 | [11], [73] |
+| NIR night enhancement (dark/bright channel) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.1, §B.3 Bucket A | [12]–[14], [18] |
+| CLAHE per bucket | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.2, §D.5 | [15], [39], [40], [57], [58], [41], [68] |
+| DCP dehaze (Bucket D) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.4, §B.3 Bucket D | [13], [36], [37], [38], [54], [55], [56] |
+| Rain temporal median (Bucket E) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.5, §B.3 Bucket E | [48], [49], [50], [51] |
+| Fusion blend (addWeighted, explicit gap vs pyramid) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.3, §B.8 | [65], [33] |
+| Sparse optical flow (Lucas–Kanade) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.8, §B.5 | [59] |
+| Random Forest + isotonic calibration | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.9, §B.7 | [63], [64], [66], [74] |
+| MAD anomaly (0.6745 constant) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.7, §D.8 | [67] |
+| ENV preset hysteresis (Schmitt-trigger) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.12, §D.10 | [61] |
+| Multi-label classification (compositor background) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §C.11 | [45], [46], [47] |
+| Lightweight NIR/IR enhancement surveys | Part C §C.1 (survey context) | [28]–[33] |
+| NIRGB–GS (3DGS + NIR; not real-time RPi default) | Out of scope for RPi4 budget; cited for contrast | [27] |
+| LLVIP dataset (`nir_channel` in `train_classifier.py`) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §D.12 (training data) | [34] |
+| Landscape colorization dataset (optional) | `data/README.md` | [35] |
 
 ---
 
-## V. Cross-index: `ALGORITHM_INTEGRATION_TIERS.md` → references
+## V. Cross-index: integration tiers → references
 
-| Tier / item | Role | Refs |
-|-------------|------|------|
-| Picamera2 exposure / ROI metering | Driver API | [22] |
-| ONNX / Coral “light detector” | Edge inference | [23], [24] |
-| `vcgencmd` / power metrics | Field-test logging | [25] |
-| OpenCV / optical flow, image ops | Core CV | [21] |
+> **Note (2026-04-25):** `docs/ALGORITHM_INTEGRATION_TIERS.md` did not exist; this
+> cross-index has been retargeted to `docs/PIPELINE_EVIDENCE_REGISTER.md` Part D
+> (parameters) and Part B (stage-level integration).
+
+| Integration item | Register section | Refs |
+|-----------------|-----------------|------|
+| Picamera2 / libcamera — NIR capture driver | `docs/PIPELINE_EVIDENCE_REGISTER.md` §B.1, §D.11 | [22] |
+| ONNX / Coral edge inference (planned, not wired) | Out of scope for current baseline | [23], [24] |
+| `vcgencmd` / power + throttle metrics | `docs/PIPELINE_EVIDENCE_REGISTER.md` §B.11 (session logging) | [25] |
+| OpenCV — CLAHE, LK flow, warpAffine, addWeighted | §B.3, §B.5, §B.8 throughout | [21] |
+| ENV bucket dispatch (A–F) | `docs/PIPELINE_EVIDENCE_REGISTER.md` §B.3 | DOC [research_report_v4] |
+| ML inference thread model | `docs/PIPELINE_EVIDENCE_REGISTER.md` §A.2, §B.7 | Engineering decision |
 
 ---
 
@@ -195,7 +238,8 @@ These are **not** peer-reviewed articles; cite as manuals, **dataset repositorie
 - **[12] vs [18]:** [12] is the **peer-reviewed paper**; [18] is the **tutorial** that walks through implementation — cite both when describing NIR night enhancement aligned with `hybrid_night_vision` / dark–bright pipeline narratives.  
 - **[27] vs [12], [28]–[32]:** [27] is **3DGS-based scene reconstruction** (high compute); [28]–[32] support **classical / low-complexity** enhancement suitable for embedded exploration — do not conflate with the ≤50 ms/frame HUD path without profiling.  
 - **[35]:** *Kaggle* repository (contributor username, not a formal author list); cite URL + access date for reproducibility.  
-- **[13], [36], [37]:** Dark channel prior (DCP) — [36] CVPR 2009; [13] CVPR 2011 listing in this file; [37] *IEEE TPAMI* extended journal version; pick one venue per citation need and avoid triple-counting the same claim.
+- **[13], [36], [37]:** Dark channel prior (DCP) — [36] CVPR 2009; [13] CVPR 2011 listing in this file; [37] *IEEE TPAMI* extended journal version; pick one venue per citation need and avoid triple-counting the same claim.  
+- **[66]–[77]:** Mapped from `docs/research_report_20260421_thesis_improvement.md` — calibration / IQA / imbalance / benchmarks; see **§IX** for topic routing.
 
 ---
 
@@ -207,6 +251,7 @@ These are **not** peer-reviewed articles; cite as manuals, **dataset repositorie
 | “Deep research” lightweight NIR: CLAHE, RGF, FPGA IR, Retinex surveys | [28]–[32] |
 | IR–visible fusion (multiscale + sparse low-rank) | [33] |
 | Grayscale / NIR dataset channel (`nir` vs `rgb`), domain gap | [34] |
+| Weekly narrative + pipeline metrics (see `weekly_report/week_3.md`) | [27], [69]–[70], [77]; thesis plan: `docs/THESIS_IMPROVEMENT_PLAN.md` |
 
 ---
 
@@ -230,6 +275,27 @@ These are **not** peer-reviewed articles; cite as manuals, **dataset repositorie
 | Image fusion (NPAR) | [65] |
 
 **Note:** Report Appendix A also cites “Nayar 2004” for glare — the formal bibliography uses Nayar & Branzoi ICCV 2003 [42]. Reinhard *et al.* TOG 2002 [43] vs photographic tone [12]/[18] narrative: use [43]–[44] for HDR pipeline citations.
+
+---
+
+## IX. Cross-index: `docs/research_report_20260421_thesis_improvement.md` → references
+
+| Topic (report) | Refs |
+|----------------|------|
+| RF / classifier probability calibration, good probabilities | [66], [74], [63]–[64] |
+| Expected calibration error (ECE), reliability diagrams (methodology; train-time) | [66], [74] |
+| MAD / median absolute deviation, outlier detection | [67] |
+| CLAHE / adaptive histogram equalization (historical AHE paper) | [68]; applied CLAHE practice [15], [39]–[41] |
+| No-reference IQA: BRISQUE, NIQE | [69], [70] |
+| Class imbalance, SMOTE | [71] |
+| Multispectral / KAIST pedestrian benchmark | [72] |
+| Kalman filter tutorial (background vs. classical filter [11]) | [73], [11] |
+| IR–visible fusion survey | [77]; multiscale fusion [33] |
+| DCP / dehaze (codebase buckets) | [36]–[37], [13] |
+| RPi OpenCV performance notes | [75] |
+| IQA tooling (PyTorch) | [76] |
+
+**Note:** The thesis improvement report’s internal bibliography uses APA-style numbering; this file maps the same sources to IEEE-style [66]–[77]. For ICDM “Calibrating Random Forests” (IEEE Xplore 4724964) cited in the report narrative, treat as supplementary to [66] and sklearn [74].
 
 ---
 

@@ -5,7 +5,11 @@ Real-time NIR + thermal fusion pipeline for a Raspberry Pi–based smart binocul
 | Topic | Where |
 | --- | --- |
 | **Repository layout** | [docs/README.md](docs/README.md), [data/README.md](data/README.md), [src/README.md](src/README.md) |
-| **Offline ML** (datasets → JSONL → train) | [tools/README.md](tools/README.md), [models/README.md](models/README.md), `docs/DATASET_LOCAL_STATUS.md`; plan & constraint C1–C10 (archive): [`legacy/OFFLINE_ML_PLAN.md`](legacy/OFFLINE_ML_PLAN.md) |
+| **Thesis & evidence register** | [docs/PIPELINE_EVIDENCE_REGISTER.md](docs/PIPELINE_EVIDENCE_REGISTER.md) (traceability, measured stage timing); **RPi runbook:** [docs/RPi_RUNBOOK.md](docs/RPi_RUNBOOK.md); *(archive)* [legacy/RPi_FOLLOWUP_WORK.md](legacy/RPi_FOLLOWUP_WORK.md) |
+| **Thesis & pipeline roadmap** | [docs/THESIS_IMPROVEMENT_PLAN.md](docs/THESIS_IMPROVEMENT_PLAN.md) (Phase 3b RPi, post-3b), [weekly_report/week_3.md](weekly_report/week_3.md) |
+| **References (IEEE-style)** | [LINK.md](LINK.md) — includes cross-index for `docs/research_report_20260421_thesis_improvement.md` |
+| **Offline ML** (datasets → JSONL → train) | [tools/README.md](tools/README.md), [models/README.md](models/README.md), `docs/DATASET_LOCAL_STATUS.md`; **ngưỡng τ₁/τ₂ (ML gate):** [docs/tables/ML_GATE_RATIONALE.md](docs/tables/ML_GATE_RATIONALE.md); plan & constraint C1–C10 (archive): [`legacy/OFFLINE_ML_PLAN.md`](legacy/OFFLINE_ML_PLAN.md) |
+| **Deploy / reproducibility** | [legacy/DEPLOY_HARDENING.md](legacy/DEPLOY_HARDENING.md) (`uv sync --frozen`, model registry, **§8** S4 luma gate; archived checklist) |
 | **Agent / constraint context** | `CLAUDE.md` (optional local file; listed in `.gitignore` — không bắt buộc có trên remote) |
 
 ## Hardware Requirements
@@ -31,7 +35,9 @@ pip install gpiozero smbus spidev
 python -m smartbinocular
 ```
 
-The active codebase is in `src/smartbinocular/`. The original monolith is archived at `legacy/fusion_live_optimized.py` — do not import it. Older ML/plan docs and research v1–v3 live under `legacy/` — see [`legacy/README.md`](legacy/README.md).
+The active codebase is in `src/smartbinocular/`. The original monolith is archived at `legacy/fusion_live_optimized.py` — do not import it. Older ML/plan docs and research v1–v3 live under `legacy/` — see [`legacy/README.md`](legacy/README.md) (includes archived [`legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md`](legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md)).
+
+**Real-time budget (design vs measured):** The product targets low-latency fusion on RPi4; per-stage times depend on mode and build. **Measured** session summaries (when `fusion_captures/metrics/session_*.json` exist) are aggregated in [`docs/tables/stage_timing_summary.md`](docs/tables/stage_timing_summary.md) and interpreted in [`docs/PIPELINE_EVIDENCE_REGISTER.md`](docs/PIPELINE_EVIDENCE_REGISTER.md) §A.3 — do not treat a single “≤50 ms” line in this README as a guarantee without those artifacts.
 
 ## Offline ML (Mac/Linux, not on RPi frame loop)
 
@@ -64,8 +70,9 @@ posting to `MLSharedResult`. `compose_env_from_ml_top2` implements the illuminat
 + weather-hint-overlay policy (10-rule compositor): when night or `normal_day` is top-1,
 `env_class` stays with illumination; interference (fog/rain/glare) appears only as a small
 `apply_secondary_hint` overlay — never replaces env_class.
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and
-[`docs/research_report_20260415_env_policy_branching_optical_v4.md`](docs/research_report_20260415_env_policy_branching_optical_v4.md).
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md),
+[`docs/research_report_20260415_env_policy_branching_optical_v4.md`](docs/research_report_20260415_env_policy_branching_optical_v4.md), and
+[`docs/research_report_20260421_thesis_improvement.md`](docs/research_report_20260421_thesis_improvement.md) (scientific gaps & calibration / evaluation backlog).
 
 Details: [`tools/README.md`](tools/README.md).
 
@@ -134,7 +141,7 @@ The blend weight is `alpha * fusion_alpha_boost`, controllable via `+`/`-` keys.
 - **Schmitt trigger NIR brightness**: EMA-smoothed brightness with hysteresis prevents mode flickering
 - **D2 JerkGate**: Motion detection via frame difference on downscaled NIR; consecutive-frame requirement avoids single-frame false positives
 - **S3 Temporal glare blend**: IIR smoothing on glare-affected frames; reset on motion
-- **S4 Luminance cap**: Hard cap on LAB L channel to protect display brightness (configurable per ENV preset)
+- **S4 Luminance cap**: Hard cap on LAB L channel to protect display brightness (configurable per ENV preset). Throughput-oriented builds may enable **`display_luma_cap_glare_gate`** so full BGR↔LAB cap is skipped when NIR/thermal glare flags are both clear — see [`legacy/DEPLOY_HARDENING.md`](legacy/DEPLOY_HARDENING.md) §8 for the product trade-off.
 - **S6 Stream skew gate**: EMA-smoothed NIR/thermal timestamp skew with GOOD/DEGRADED/BAD states
 - **A1 Bearing HUD**: Pinhole model to compute azimuth/elevation offset for any clicked pixel
 - **ENV presets**: 14 named presets (night, fog, glare_heavy, backlight, etc.) applied with hysteresis
@@ -148,7 +155,7 @@ Saved to `./fusion_captures/` (or `~/fusion_captures/` if cwd is not writable):
 - `fusion_captures/<mode>_<timestamp>.png` — captured frames
 - `fusion_captures/<mode>_<timestamp>.json` — per-capture metadata
 - `fusion_captures/metrics/manifest_<session>.json` — session manifest
-- `fusion_captures/metrics/session_<timestamp>.json` — end-of-session summary
+- `fusion_captures/metrics/session_<timestamp>.json` — end-of-session summary (`stage_timing_ms` per pipeline stage; when fusion sub-profiling is wired, **`fuse_stage_timing_ms`** breaks down `fusion_composite` inside the foreground-mask path)
 
 ## Module Structure
 
@@ -157,8 +164,12 @@ src/smartbinocular/
 ├── main.py              # Entry point — pipeline loop, keyboard handling, HUD
 ├── config.py            # CONFIG dict, optimization profiles, OpenCV runtime setup
 ├── hardware.py          # ThermalCaptureThread, NIRCaptureThread, homography load
+├── mi48_driver.py       # Standalone MI48 SPI driver (low-level register access)
 ├── thermal_pipeline.py  # ThermalProcessor: 3DNR, AGC, edge enhance, colormap
 ├── nir_pipeline.py      # HybridNIREnhancer, Schmitt trigger, CLAHE, anti-glare
+├── feature_extractor.py # FeatureExtractor: computes FEATURE_SET_OPTICAL_ONLY per frame
+├── feature_schema.py    # ENV_CLASSES, FEATURE_SET_OPTICAL_ONLY (12 features), FeatureRecord
+├── ml_inference.py      # EnvClassifier, MLInferenceThread, MLSharedResult (background RF)
 ├── display_pipeline.py  # LAB grade, luminance cap, display_grade_and_cap_bgr()
 ├── motion.py            # D2 JerkGate, S3 TemporalGlareBlend, S4 shake gate
 ├── metrics.py           # ThesisRunMetrics, JSON reporting, experiment context
@@ -202,15 +213,22 @@ ThermalProcessor              HybridNIREnhancer
 
 ## ML Integration Points
 
-Future ML models slot in at these locations in `main.py` / pipeline modules:
+The RF environment classifier (`ml_inference.py`) is already live — it runs on a background daemon thread every 15 frames using 12 optical features (`FEATURE_SET_OPTICAL_ONLY`) and drives `env_mode=auto_rule`. Enable it with:
 
-| Hook location | Module | Suggested use |
+```bash
+ML_INFERENCE_ENABLED=1 ML_MODEL_PATH=models/production/env_classifier.joblib python -m smartbinocular
+```
+
+Additional future hooks in `main.py` / pipeline modules:
+
+| Hook location | Module | Status / Suggested use |
 | --- | --- | --- |
-| After `ThermalProcessor` output | `thermal_pipeline.py` | Object detection on thermal (YOLO-nano, MobileNet-SSD) |
-| After `HybridNIREnhancer` output | `nir_pipeline.py` | Low-light scene classification |
-| Inside `EnvPresetController.tick()` | `env_presets.py` | Replace heuristic ENV rule with a classifier |
-| After fusion blend | `main.py` loop | Semantic segmentation overlay |
-| `E1` anomaly detector block | `main.py` loop | Replace local-stats detector with learned anomaly model |
+| ENV classification | `ml_inference.py` | **Live** — RF classifier, macro night F1=0.98 at τ=0.62 |
+| After `ThermalProcessor` output | `thermal_pipeline.py` | Future: object detection on thermal (YOLO-nano, MobileNet-SSD) |
+| After `HybridNIREnhancer` output | `nir_pipeline.py` | Future: per-bucket parameter tuning |
+| Inside `EnvPresetController.tick()` | `env_presets.py` | Future: deeper rule+ML fusion beyond current `auto_rule` |
+| After fusion blend | `main.py` loop | Future: semantic segmentation overlay |
+| `E1` anomaly detector block | `main.py` loop | Future: replace local-stats detector with learned anomaly model |
 
 All pipeline frames are `np.ndarray` BGR uint8 at native resolution — standard OpenCV format, compatible with `cv2.dnn`, ONNX Runtime, and TFLite without conversion.
 

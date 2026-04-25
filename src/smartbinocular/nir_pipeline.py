@@ -422,6 +422,7 @@ class HybridNIREnhancer:
         self.min_boost = 1.1
         self.max_boost = 1.8
         self.p = 0.05
+        self._cc_buf = np.empty((proc_h, proc_w, 3), dtype=np.float32)
 
     def update_runtime_params(self, opt_cfg: Dict) -> None:
         """Update detail_strength and CLAHE clip scale from opt_cfg_runtime on preset-stable change.
@@ -516,10 +517,13 @@ class HybridNIREnhancer:
 
     def _color_correct(self, bgr: np.ndarray, A: np.ndarray) -> np.ndarray:
         """Shift colors 30% toward atmosphere vector ``A`` (dehaze helper)."""
-        f = bgr.astype(np.float32) / 255.0
-        avg = np.mean(f, axis=(0, 1))
-        f += (A - avg) * 0.3
-        return np.clip(f * 255, 0, 255).astype(np.uint8)
+        np.copyto(self._cc_buf, bgr, casting="unsafe")
+        self._cc_buf /= 255.0
+        avg = np.mean(self._cc_buf, axis=(0, 1))
+        self._cc_buf += (A - avg) * 0.3
+        np.clip(self._cc_buf, 0.0, 1.0, out=self._cc_buf)
+        self._cc_buf *= 255.0
+        return self._cc_buf.astype(np.uint8)
 
     def process(
         self,
@@ -560,8 +564,6 @@ class HybridNIREnhancer:
         cur_bright = float(np.mean(small[:, :, 1])) / 255.0
         self.brightness_buffer.append(cur_bright)
 
-        I_float = small.astype(np.float32) / 255.0
-
         need_update = (
             self.frame_count % self.update_rate == 0
             or self.last_weight is None
@@ -569,6 +571,7 @@ class HybridNIREnhancer:
         )
 
         if need_update:
+            I_float = small.astype(np.float32) / 255.0
             dark, bright = self._compute_channels(I_float)
             A = self._estimate_atmosphere(I_float, bright)
             weight = self._make_weight_map(dark, bright, A)

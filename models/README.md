@@ -3,9 +3,9 @@
 | File / thư mục | Mô tả |
 | --- | --- |
 | **`train_classifier.py`** | Train / CV / eval Random Forest ENV (`optical_only`, ablation, …) |
-| **`baseline/`** | Bundle `.joblib` + metrics `.json` sau khi train (tạo cục bộ; có thể ignore trong git tùy policy) |
+| **`baseline/`** | Sau khi train, artifact lớn (`.joblib`) thường nằm local / gitignored. Repo giữ **`rf_phase1_retrain_optical12.json`** (metrics/ECE cho `docs/tables/ece_*.md`). Bundle mặc định cho sweep: `models/production/env_classifier.joblib`. |
 
-Luồng đầy đủ: [`tools/README.md`](../tools/README.md) → `split_stratified_jsonl` → `train_classifier.py`.
+Luồng đầy đủ: [`tools/README.md`](../tools/README.md) → `split_stratified_jsonl` → `train_classifier.py`. **Sau khi train:** cập nhật sweep + ghi chú ngưỡng theo [`../docs/tables/ML_GATE_RATIONALE.md`](../docs/tables/ML_GATE_RATIONALE.md). Khoa học / calibration backlog (tài liệu): [`../docs/research_report_20260421_thesis_improvement.md`](../docs/research_report_20260421_thesis_improvement.md), trích dẫn IEEE [`../LINK.md`](../LINK.md) §IX.
 
 Lịch sử plan (indoor tạm loại, saturation, baseline): [`legacy/PLAN_INDOOR_BGR_SATURATION_TRACE.md`](../legacy/PLAN_INDOOR_BGR_SATURATION_TRACE.md).
 
@@ -13,9 +13,9 @@ Lịch sử plan (indoor tạm loại, saturation, baseline): [`legacy/PLAN_INDO
 
 **Current:** `FEATURE_SET_OPTICAL_ONLY` = **12 features** (`nir_blue_mean_ema` added as feature #12 in Task 5).
 
-> **Breaking change:** Existing 11-feature bundles (e.g., `rf_from_logs_baseline.json`) are
-> rejected by `EnvClassifier._load` (feature_set mismatch → `available=False`). Safe degrade
-> to rule-based until a 12-feature bundle is deployed.
+> **Breaking change:** 11-feature bundles (legacy train runs) are rejected by
+> `EnvClassifier._load` (feature_set mismatch → `available=False`). Use the 12-feature
+> `FEATURE_SET_OPTICAL_ONLY` bundle (`models/production/env_classifier.*`).
 
 **Retrain steps after Task 5 schema bump:**
 1. `python tools/offline_pipeline.py ...` — regenerate JSONL with `nir_blue_mean_ema`.

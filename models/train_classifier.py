@@ -26,6 +26,10 @@ Usage:
         --eval-test-size 0.2 \\
         --eval-max-samples 2000
 
+    # After training, emit reliability PNGs + ECE for all 9 ENV_CLASSES (OOF)
+    python models/train_classifier.py --mode optical_only --dataset <jsonl> --output <path>.joblib \\
+        --reliability-scope all
+
     # Train ablation (research only, NOT for deployment)
     python models/train_classifier.py \\
         --mode rgb_thermal_ablation \\
@@ -589,7 +593,7 @@ def save_model(
     print(f"  Saved metrics      → {metrics_path}")
 
 
-# Night classes that receive reliability diagrams and ECE reporting
+# Night classes (subset of ENV_CLASSES) for --reliability-scope night
 _NIGHT_CLASS_NAMES = frozenset({"night_clear", "normal_night", "nir_night"})
 
 
@@ -598,11 +602,17 @@ def plot_reliability_diagrams(
     oof_labels: np.ndarray,
     oof_classes: np.ndarray,
     output_base: Path,
+    reliability_scope: str = "night",
 ) -> Dict[str, float]:
-    """Write per-class reliability PNGs and return ECE for each night class.
+    """Write per-class reliability PNGs and return ECE for each plotted class.
 
-    Only emits figures for night_clear, normal_night, nir_night.  Silently
-    skips if matplotlib is unavailable or a class has fewer than 20 positives.
+    * ``reliability_scope=night`` — only night_clear, normal_night, nir_night
+      (default, backward compatible).
+    * ``reliability_scope=all`` — every class in :data:`ENV_CLASSES` present
+      in ``oof_classes`` (9 ENV labels).
+
+    Skips a class if matplotlib/sklearn are unavailable, or if it has fewer
+    than 20 positive labels (one-vs-rest).
 
     Args:
         oof_proba:   (N, n_classes) OOF probability matrix from CV folds.
@@ -610,9 +620,10 @@ def plot_reliability_diagrams(
         oof_classes: (n_classes,) class-int array aligned with oof_proba columns.
         output_base: model bundle path; PNGs land beside it as
                      <stem>_reliability_<class_name>.png.
+        reliability_scope: \"night\" or \"all\".
 
     Returns:
-        {class_name: ECE} for each night class that had sufficient data.
+        ``{class_name: ECE}`` for each class that was plotted successfully.
     """
     try:
         import matplotlib
@@ -623,17 +634,30 @@ def plot_reliability_diagrams(
         print("  [reliability] matplotlib/sklearn unavailable — skipping plots.")
         return {}
 
-    from smartbinocular.feature_schema import ENV_CLASS_TO_INT, ENV_INT_TO_CLASS
+    from smartbinocular.feature_schema import (
+        ENV_CLASSES,
+        ENV_CLASS_TO_INT,
+        ENV_INT_TO_CLASS,
+    )
 
-    night_ints = {
-        int(ENV_CLASS_TO_INT[n]) for n in _NIGHT_CLASS_NAMES if n in ENV_CLASS_TO_INT
-    }
+    if reliability_scope not in ("night", "all"):
+        raise ValueError(
+            f"reliability_scope must be 'night' or 'all', got {reliability_scope!r}"
+        )
+    if reliability_scope == "night":
+        allowed_ints = {
+            int(ENV_CLASS_TO_INT[n]) for n in _NIGHT_CLASS_NAMES if n in ENV_CLASS_TO_INT
+        }
+    else:
+        allowed_ints = {
+            int(ENV_CLASS_TO_INT[n]) for n in ENV_CLASSES if n in ENV_CLASS_TO_INT
+        }
 
     ece_by_class: Dict[str, float] = {}
 
     for ci, cls_int in enumerate(oof_classes):
         cls_int = int(cls_int)
-        if cls_int not in night_ints:
+        if cls_int not in allowed_ints:
             continue
         cls_name = ENV_INT_TO_CLASS.get(cls_int, str(cls_int))
         col_proba = oof_proba[:, ci]
@@ -668,7 +692,8 @@ def plot_reliability_diagrams(
         print(f"  [reliability] {cls_name}: ECE={ece:.4f} → {out_png}")
 
     if ece_by_class:
-        print(f"  ECE night classes: {ece_by_class}")
+        tag = "night classes" if reliability_scope == "night" else "all scoped classes"
+        print(f"  ECE ({tag}): {ece_by_class}")
     return ece_by_class
 
 
@@ -745,6 +770,15 @@ def main() -> None:
         type=int,
         default=42,
         help="RNG seed for subsample and hold-out split (default: 42).",
+    )
+    parser.add_argument(
+        "--reliability-scope",
+        choices=("night", "all"),
+        default="night",
+        help=(
+            "OOF per-class reliability diagrams: 'night' = three night classes only "
+            "(default); 'all' = all ENV_CLASSES. See legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md (archived plan)."
+        ),
     )
     parser.add_argument(
         "--eval-no-confusion",
@@ -863,17 +897,26 @@ def main() -> None:
 
     save_model(out_path, clf, scalers, args.mode, mode_cfg, metrics)
 
-    # P1-D: reliability diagrams for night classes from OOF CV predictions
+    # P1-D: reliability diagrams from OOF CV predictions
     oof_proba = metrics.get("_oof_proba")
     oof_labels = metrics.get("_oof_labels")
     oof_classes = metrics.get("_oof_classes")
     if oof_proba is not None and oof_labels is not None and oof_classes is not None:
-        ece_dict = plot_reliability_diagrams(oof_proba, oof_labels, oof_classes, out_path)
+        ece_dict = plot_reliability_diagrams(
+            oof_proba,
+            oof_labels,
+            oof_classes,
+            out_path,
+            reliability_scope=args.reliability_scope,
+        )
         if ece_dict:
             metrics_path = out_path.with_suffix(".json")
             with open(metrics_path) as _f:
                 saved = json.load(_f)
-            saved["ece_by_night_class"] = ece_dict
+            saved["ece_by_class"] = ece_dict
+            saved["ece_by_night_class"] = {
+                k: v for k, v in ece_dict.items() if k in _NIGHT_CLASS_NAMES
+            }
             with open(metrics_path, "w") as _f:
                 json.dump(saved, _f, indent=2)
 

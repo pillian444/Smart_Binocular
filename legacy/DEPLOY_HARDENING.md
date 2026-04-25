@@ -1,5 +1,7 @@
 # Deployment Hardening & Reproducibility Notes
 
+*Archived 2026-04+ — still valid as reference; active runbook: [`../docs/RPi_RUNBOOK.md`](../docs/RPi_RUNBOOK.md).*
+
 Scope: software-side controls only. Hardware items (LUKS, Zymkey, mTLS, fail2ban, UFW, AIDE) are operational concerns outside the thesis scope.
 
 ---
@@ -23,11 +25,10 @@ Never use `uv sync` (without `--frozen`) on the RPi — version drift between tr
 
 ```json
 {
-  "rf_from_logs_baseline.joblib": {
+  "production/env_classifier.joblib": {
     "sha256": "<full-64-char-hex>",
-    "training_mode": "optical_only",
-    "sklearn_version": "1.x.y",
-    "timestamp_iso": "2026-04-21T..."
+    "promoted_from": "rf_phase1_retrain_optical12.joblib",
+    "timestamp_iso": "2026-04-25T..."
   }
 }
 ```
@@ -133,6 +134,23 @@ Access path:
 ```python
 evar = ml_shared_result.get_epistemic_var()  # Optional[float]
 ```
+
+---
+
+## 8. S4 Luminance-Cap Gate (`display_luma_cap_glare_gate`)
+
+`RPI_THROUGHPUT_MAX_DEFAULTS` sets `display_luma_cap_glare_gate: True`. When enabled **and** `display_grade_mode='luma_only'` (set by `RPI_THROUGHPUT_DEFAULTS`), the inline gate in `main.py` skips the `display_luminance_cap_bgr()` BGR↔LAB round-trip on any frame where neither the NIR glare flag nor the thermal glare flag is raised. When `display_grade_mode='full'`, `display_grade_and_cap_bgr()` runs unconditionally and the flag has no effect. Field evidence (schema 1.4-opt, `session_20260424-144637.json`): `blend` stage dropped from ~40 ms → ~10–11 ms when the gate suppressed most non-glare frames.
+
+**Trade-off:**
+
+| Gate setting | `blend` cost | Luminance behaviour |
+|---|---|---|
+| `True` (default) | ~10–11 ms (non-glare frames) / ~38–42 ms (glare frames) | L-cap applied only when heuristic fires; subtle saturation events may pass through |
+| `False` | ~38–42 ms every frame | L-cap always applied; consistent output but ~28–30 ms budget hit per frame |
+
+**When to change:** Set `display_luma_cap_glare_gate: False` for controlled evaluation sessions where absolute luminance consistency is required (e.g. BRISQUE inter-bucket comparison). Leave `True` for all deployment and real-time operation profiles. The gate does **not** disable the L-cap permanently — it conditions it on the same glare signals already used to drive the HUD.
+
+**Effect on thesis evaluation:** The `blend` timing in thesis Table 2 / P3-B latency figures should report the gated value (`~10 ms`) as the operational baseline; document the ungated cost as a footnote showing the cap's overhead when glare is active.
 
 ---
 

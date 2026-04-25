@@ -23,8 +23,8 @@ def display_luminance_cap_bgr(frame_bgr: np.ndarray, l_max: int = 240) -> np.nda
         return frame_bgr
     lab = cv.cvtColor(frame_bgr, cv.COLOR_BGR2LAB)
     l, a, b = cv.split(lab)
-    l2 = np.minimum(l.astype(np.int32), int(l_max)).astype(np.uint8)
-    return cv.cvtColor(cv.merge([l2, a, b]), cv.COLOR_LAB2BGR)
+    np.minimum(l, min(int(l_max), 255), out=l)
+    return cv.cvtColor(cv.merge([l, a, b]), cv.COLOR_LAB2BGR)
 
 
 def display_color_grade_bgr(

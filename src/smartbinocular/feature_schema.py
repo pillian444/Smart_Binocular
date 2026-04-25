@@ -90,7 +90,7 @@ FEATURE_SET_TEMPORAL: List[str] = [
 FEATURE_SET_RUNTIME_ONLY: List[str] = [
     # RPi hardware state — produced only during live capture.
     # NEVER include in training; these are None in all offline records.
-    "skew_ms",      # 16 stream skew between NIR and thermal (ms)
+    "skew_ms",      # 16 stream skew between NIR and thermal (ms) — S6 inactive; always None in production
     "fusion_alpha", # 17 current fusion blend alpha
 ]  # 2 features — always None offline; EXCLUDE from all TRAINING_MODES
 

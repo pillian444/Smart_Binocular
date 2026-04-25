@@ -1,7 +1,9 @@
 # ML Model Deploy Checklist
 
+*Archived 2026-04+ — RPi field checklist complete; for day-to-day run/sync see [`../docs/RPi_RUNBOOK.md`](../docs/RPi_RUNBOOK.md).*
+
 Phase 3C.6 — Observe-only deployment (no preset consumer).  
-See [`legacy/OFFLINE_ML_PLAN.md`](../legacy/OFFLINE_ML_PLAN.md) Constraint [C6]: do NOT deploy to production until RPi validation passes.
+See [`OFFLINE_ML_PLAN.md`](OFFLINE_ML_PLAN.md) Constraint [C6]: do NOT deploy to production until RPi validation passes.
 
 ---
 
@@ -121,6 +123,7 @@ Run for 5 minutes in a representative environment:
 
 ## 7. Notes
 
+- Rationale for **global** `ml_confidence_threshold` / `ml_secondary_confidence_threshold` (calibration, sweeps, trade-offs): [`../docs/tables/ML_GATE_RATIONALE.md`](../docs/tables/ML_GATE_RATIONALE.md).
 - Models in `models/baseline/` are **not production-ready** — use `models/production/` for RPi.
 - `models/**/*.joblib` is gitignored; only `models/production/env_classifier.json` (metrics sidecar) may be tracked.
 - This deploy enables **observe-only** inference. The ENV→preset consumer wiring is a separate later phase.

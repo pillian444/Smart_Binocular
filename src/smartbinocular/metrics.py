@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
-_METRICS_SCHEMA_VERSION = "1.3-opt"
+_METRICS_SCHEMA_VERSION = "1.4-opt"
 
 # Public aliases
 SCHEMA_VERSION = _METRICS_SCHEMA_VERSION
@@ -133,10 +133,10 @@ class ThesisRunMetrics:
     glare_nir_frames: int = 0
     glare_th_frames: int = 0
     thermal_not_ready_frames: int = 0
-    stream_skew_ms_samples: deque = field(default_factory=lambda: deque(maxlen=1200))
-    skew_quality_counts: Dict[str, int] = field(default_factory=lambda: {"GOOD": 0, "DEGRADED": 0, "BAD": 0})
     # Optional :class:`~smartbinocular.utils.StageProfiler` wired from ``main`` after construction.
     stage_profiler: Optional[Any] = field(default=None, repr=False)
+    # Inner profiler for fusion_composite sub-stages (separate instance — StageProfiler is not re-entrant).
+    fuse_stage_profiler: Optional[Any] = field(default=None, repr=False)
     # BRISQUE per-bucket accumulators (sum, sum_sq, n) — O(1) memory
     _brisque_sums: Dict[str, float] = field(default_factory=dict, repr=False)
     _brisque_sum_sqs: Dict[str, float] = field(default_factory=dict, repr=False)
@@ -153,8 +153,6 @@ class ThesisRunMetrics:
         glare_nir: bool = False,
         glare_th: bool = False,
         thermal_is_ready: bool = True,
-        stream_skew_ms: Optional[float] = None,
-        skew_quality: Optional[str] = None,
         env_class: Optional[str] = None,
         optical_bucket: Optional[str] = None,
     ) -> None:
@@ -176,10 +174,6 @@ class ThesisRunMetrics:
             self.glare_th_frames += 1
         if not thermal_is_ready and mode in ("thermal", "fusion"):
             self.thermal_not_ready_frames += 1
-        if stream_skew_ms is not None:
-            self.stream_skew_ms_samples.append(float(stream_skew_ms))
-        if skew_quality in self.skew_quality_counts:
-            self.skew_quality_counts[skew_quality] += 1
 
     def record_brisque(self, bucket: str, score: float) -> None:
         """Accumulate a BRISQUE no-reference quality score for ``bucket`` (subsampled in ``main``)."""
@@ -205,8 +199,6 @@ class ThesisRunMetrics:
         tags_hud: Optional[List[str]] = None,
         bearing_h_deg: Optional[float] = None,
         bearing_v_deg: Optional[float] = None,
-        stream_skew_ms: Optional[float] = None,
-        skew_quality: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Build the dict written next to a saved PNG (also signed by ``CaptureIntegrityChain``)."""
         d: Dict[str, Any] = {
@@ -238,10 +230,6 @@ class ThesisRunMetrics:
             d["bearing_offset_h_deg"] = round(float(bearing_h_deg), 4)
         if bearing_v_deg is not None:
             d["bearing_offset_v_deg"] = round(float(bearing_v_deg), 4)
-        if stream_skew_ms is not None:
-            d["nir_thermal_stream_skew_ms"] = round(float(stream_skew_ms), 3)
-        if skew_quality is not None:
-            d["nir_thermal_skew_quality"] = str(skew_quality)
         return d
 
     def finalize(self) -> Dict[str, Any]:
@@ -251,11 +239,10 @@ class ThesisRunMetrics:
         fps_list = list(self.fps_samples)
         nir_list = list(self.nir_brightness_samples)
         n = max(1, self.frame_count)
-        skew_list = list(self.stream_skew_ms_samples)
         result: Dict[str, Any] = {
             "schema_version": _METRICS_SCHEMA_VERSION,
             "kind": "session_summary",
-            "software": "fusion_live_optimized",
+            "software": "smartbinocular",
             "session_id": self.session_id,
             "session_start_perf_s": self.t0,
             "duration_wall_s": round(dur, 3),
@@ -281,10 +268,6 @@ class ThesisRunMetrics:
             "rate_glare_nir_frames": round(self.glare_nir_frames / n, 5),
             "rate_glare_thermal_frames": round(self.glare_th_frames / n, 5),
             "thermal_warmup_frames_observed": self.thermal_not_ready_frames,
-            "nir_thermal_stream_skew_ms_mean": round(_metrics_mean(skew_list), 4) if skew_list else None,
-            "nir_thermal_stream_skew_ms_std": round(_metrics_std_sample(skew_list), 4) if len(skew_list) > 1 else None,
-            "nir_thermal_stream_skew_sample_count": len(skew_list),
-            "nir_thermal_skew_quality_counts": dict(self.skew_quality_counts),
             "experiment_context": self.experiment_context,
             "optimization_config": self.optimization_config,
             "platform": platform.platform(),
@@ -293,6 +276,12 @@ class ThesisRunMetrics:
         if self.stage_profiler is not None:
             try:
                 result["stage_timing_ms"] = self.stage_profiler.stats()
+            except Exception:
+                pass
+        # Fusion sub-stage breakdown — present only when _fuse_sp is wired; consumers must tolerate absence.
+        if self.fuse_stage_profiler is not None:
+            try:
+                result["fuse_stage_timing_ms"] = self.fuse_stage_profiler.stats()
             except Exception:
                 pass
         # BRISQUE per-bucket summary when any scores were recorded this session.

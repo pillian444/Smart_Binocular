@@ -9,9 +9,12 @@ using all other multiclass labels in the model as negatives.
 
 Usage:
     python tools/threshold_sweep.py
-    python tools/threshold_sweep.py --bundle models/baseline/rf_phase1_retrain_optical12.joblib \
+    python tools/threshold_sweep.py --bundle models/production/env_classifier.joblib \
                                     --dataset data/training/from_logs_test.jsonl \
                                     --out docs/tables/threshold_sweep.csv
+
+See also: ``tools/secondary_threshold_sweep.py`` for a grid over τ₂ (top-2) with fixed τ₁
+and the real :func:`compose_env_from_ml_top2` compositor.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ NIR_NIGHT_INT = 9
 NIGHT_INTS = [NIGHT_CLEAR_INT, NORMAL_NIGHT_INT, NIR_NIGHT_INT]
 NIGHT_NAMES = ["night_clear", "normal_night", "nir_night"]
 
-DEFAULT_BUNDLE = ROOT / "models" / "baseline" / "rf_phase1_retrain_optical12.joblib"
+DEFAULT_BUNDLE = ROOT / "models" / "production" / "env_classifier.joblib"
 DEFAULT_DATASET = ROOT / "data" / "training" / "from_logs_test.jsonl"
 DEFAULT_OUT = ROOT / "docs" / "tables" / "threshold_sweep.csv"
 
