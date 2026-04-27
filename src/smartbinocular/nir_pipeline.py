@@ -69,17 +69,14 @@ def compute_brisque_score(frame: np.ndarray) -> Optional[float]:
 
 
 def _min_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
-    """Morphological min filter: SciPy when available, otherwise ``cv.erode``."""
-    if _HAS_SCIPY_NDIMAGE:
-        return minimum_filter(arr, size=(ksize, ksize), mode='reflect')
+    """Morphological min filter: OpenCV erode (primary — ~30× faster than scipy on aarch64).
+    SciPy path retained for reference but not used; see docs/tables/morph_microbench.csv."""
     kernel = cv.getStructuringElement(cv.MORPH_RECT, (ksize, ksize))
     return cv.erode(arr.astype(np.float32), kernel)
 
 
 def _max_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
-    """Morphological max filter: SciPy when available, otherwise ``cv.dilate``."""
-    if _HAS_SCIPY_NDIMAGE:
-        return maximum_filter(arr, size=(ksize, ksize), mode='reflect')
+    """Morphological max filter: OpenCV dilate (primary — ~30× faster than scipy on aarch64)."""
     kernel = cv.getStructuringElement(cv.MORPH_RECT, (ksize, ksize))
     return cv.dilate(arr.astype(np.float32), kernel)
 
@@ -438,6 +435,20 @@ class HybridNIREnhancer:
                 "dark":      cv.createCLAHE(clipLimit=2.0 * _cs, tileGridSize=(6, 6)),
                 "medium":    cv.createCLAHE(clipLimit=1.5 * _cs, tileGridSize=(8, 8)),
             }
+
+    def reset(self) -> None:
+        """Reset all temporal EMA state. Required for still-image batch processing.
+
+        Without this, frame_count gating (% update_rate) silently uses stale channel
+        estimates for most images. Call reset() + construct with update_rate=1 for
+        batch stills (still_image_cold_start_mode).
+        """
+        self.frame_count = 0
+        self.last_A = np.array([0.7, 0.7, 0.7], dtype=np.float32)
+        self.last_weight = None
+        self.A_buffer.clear()
+        self.A_buffer.append(self.last_A)
+        self.brightness_buffer.clear()
 
     def _compute_channels(self, I_float: np.ndarray):
         min_ch = np.min(I_float, axis=2)

@@ -640,6 +640,7 @@ def main() -> None:
         nir_b_ema_coef=NIR_B_EMA,
         experiment_context=exp_context,
         optimization_config=opt_runtime_config,
+        pipeline_config=cfg,
     )
     _opt_log(
         bool(cfg.get("debug", False)),
@@ -673,6 +674,10 @@ def main() -> None:
     # Inner profiler for fusion_composite sub-stages — separate instance (StageProfiler is not re-entrant).
     _fuse_sp = StageProfiler()
     thesis_metrics.fuse_stage_profiler = _fuse_sp
+    # Inner profiler for ThermalProcessor sub-stages — separate instance.
+    _thermal_sp = StageProfiler()
+    thesis_metrics.thermal_stage_profiler = _thermal_sp
+    thermal_proc.stage_profiler = _thermal_sp
     # BRISQUE subsampling counter (one sample every 30 frames when enabled).
     _iqa_frame_idx: int = 0
     _iqa_enabled: bool = bool(cfg.get("iqa_logging_enabled", False))
@@ -1385,13 +1390,23 @@ def main() -> None:
                 _did_fusion = False
                 if heat_map is not None and thermal_proc.is_ready:
                     with _fuse_sp("fuse_thermal_prep"):
+                        # Resize + rotate grayscale; preserved for heat_norm in gradient mode.
                         hm_r = cv.resize(heat_map, thermal_size, interpolation=_fusion_hm_inter)
                         hm_r = cv.rotate(hm_r, cv.ROTATE_180)
                         _hm_ee = float(cfg.get("thermal_display_edge_strength", 0.0))
                         _skip_hm_ee = bool(cfg.get("fusion_skip_heatmap_display_edge_enhance", False))
-                        hm_vis = thermal_edge_enhance(hm_r, strength=_hm_ee) if (_hm_ee > 1e-6 and not _skip_hm_ee) else hm_r
+                        # Edge-enhance on native 80×62 (before resize) — LUT then runs on small grid.
+                        hm_vis_native = thermal_edge_enhance(heat_map, strength=_hm_ee) if (_hm_ee > 1e-6 and not _skip_hm_ee) else heat_map
                     with _fuse_sp("fuse_colormap"):
-                        hm_color = gray_to_thermal_bgr(hm_vis, levels=_tcmap_lv)
+                        # LUT on native 80×62, then resize+rotate BGR — saves ~15× LUT work vs thermal_size.
+                        hm_color = cv.rotate(
+                            cv.resize(
+                                gray_to_thermal_bgr(hm_vis_native, levels=_tcmap_lv),
+                                thermal_size,
+                                interpolation=_fusion_hm_inter,
+                            ),
+                            cv.ROTATE_180,
+                        )
                     if _fusion_mode_pre == "gradient" and int(np.max(hm_r)) > 0:
                         # Alpha ∝ local heat; no fg_mask gate.
                         heat_norm = hm_r.astype(np.float32) * (1.0 / 255.0)

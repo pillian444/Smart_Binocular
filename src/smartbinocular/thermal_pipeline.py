@@ -14,6 +14,15 @@ import numpy as np
 import cv2 as cv
 
 
+class _NoopProfiler:
+    """Drop-in no-op for StageProfiler — used when thermal sub-timing is disabled."""
+    def __call__(self, _: str) -> "_NoopProfiler": return self
+    def __enter__(self) -> "_NoopProfiler": return self
+    def __exit__(self, *_: object) -> None: pass
+
+_NOOP_PROFILER = _NoopProfiler()
+
+
 def thermal_highlight_need_compress(
     frame_u8: np.ndarray,
     high_pct: float = 99.0,
@@ -325,6 +334,8 @@ class ThermalProcessor:
         self.bilateral_sigma_space = float(bilateral_sigma_space)
         self.last_detail_mode_active = False
         self.last_detail_grad_mean = 0.0
+        # Optional sub-stage profiler (StageProfiler or _NoopProfiler). Set from main after construction.
+        self.stage_profiler: Any = _NOOP_PROFILER
 
     def apply_env_runtime(
         self,
@@ -399,36 +410,43 @@ class ThermalProcessor:
 
         Pass ``compute_enhanced=False`` in fusion mode — the display path is unused there.
         """
-        denoised = self.temporal.process(raw_frame)
-        self.bg.update(denoised)
+        _sp = self.stage_profiler
+        with _sp("thermal_3dnr"):
+            denoised = self.temporal.process(raw_frame)
+        with _sp("thermal_kalman"):
+            self.bg.update(denoised)
 
         if not compute_enhanced:
             enhanced = None
         else:
-            if self.bilateral_display_enable:
-                display_src = cv.bilateralFilter(
-                    denoised,
-                    self.bilateral_d,
-                    self.bilateral_sigma_color,
-                    self.bilateral_sigma_space,
+            with _sp("thermal_agc"):
+                if self.bilateral_display_enable:
+                    display_src = cv.bilateralFilter(
+                        denoised,
+                        self.bilateral_d,
+                        self.bilateral_sigma_color,
+                        self.bilateral_sigma_space,
+                    )
+                else:
+                    display_src = denoised
+                agc = thermal_agc(display_src, low_pct=self.thermal_agc_low_pct, high_pct=self.thermal_agc_high_pct)
+                agc = (
+                    thermal_anti_glare(
+                        agc,
+                        high_pct=self.thermal_high_pct,
+                        saturate_at=self.thermal_saturate_at,
+                        gamma=self.thermal_gamma,
+                    )
+                    if self.anti_glare_enabled and self.display_anti_glare
+                    else agc
                 )
-            else:
-                display_src = denoised
-            agc = thermal_agc(display_src, low_pct=self.thermal_agc_low_pct, high_pct=self.thermal_agc_high_pct)
-            agc = (
-                thermal_anti_glare(
-                    agc,
-                    high_pct=self.thermal_high_pct,
-                    saturate_at=self.thermal_saturate_at,
-                    gamma=self.thermal_gamma,
-                )
-                if self.anti_glare_enabled and self.display_anti_glare
-                else agc
-            )
-            enhanced = thermal_edge_enhance(agc, strength=self.thermal_edge_strength)
+            with _sp("thermal_edge"):
+                enhanced = thermal_edge_enhance(agc, strength=self.thermal_edge_strength)
         # Heat and fg match legacy: same denoised frame as background update (not anti-glare / detail mix).
-        heat_map = self.bg.get_heat_map(denoised, floor=float(self.thermal_floor))
-        fg_mask = self.bg.get_foreground_mask(
+        with _sp("thermal_heatmap"):
+            heat_map = self.bg.get_heat_map(denoised, floor=float(self.thermal_floor))
+        with _sp("thermal_fgmask"):
+            fg_mask = self.bg.get_foreground_mask(
             denoised,
             threshold=self.thermal_fg_threshold,
             min_area=12,

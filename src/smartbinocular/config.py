@@ -254,9 +254,13 @@ RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "env_classification_interval": 30,
     "ML_INFERENCE_INTERVAL": 15,
     "thermal_colormap_levels": 64,
-    "fusion_warp_work_scale": 0.75,
+    "fusion_warp_work_scale": 0.5,
     # Skip the BGR↔LAB luma cap when no glare detected (~63% of dark-night frames).
     "display_luma_cap_glare_gate": True,
+    # Optional NIR proc size cut: 320×240 → 240×180 (mentor §C.3; saves ~25% HybridNIR pixels).
+    # Gate kept here so Phase 2 can ablate independently if needed. Disabled by default.
+    # "nir_enhancer_proc_w": 240,
+    # "nir_enhancer_proc_h": 180,
 }
 
 

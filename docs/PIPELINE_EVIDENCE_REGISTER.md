@@ -214,6 +214,8 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 | MAD anomaly detector | `thermal_pipeline.py:ThermalMADAnomalyDetector` | Modified-z (0.6745 constant), temporal-window confirmation | [67] Leys 2013 | `test_thermal_pipeline.py` |
 | Thermal AGC | `thermal_pipeline.py:thermal_agc` | Adaptive gain-control for display overlay | [19] vendor | no test |
 | Edge enhance | `thermal_pipeline.py:thermal_edge_enhance` | Laplacian sharpening for HUD emphasis | Engineering decision | no test |
+| Colormap — thermal-only path | `main.py:1345–1346` | `gray_to_thermal_bgr(thermal_vis)` on native ~80×62 frame, then resize; LUT runs on small grid. **VERIFIED — no further optimization.** | Engineering decision | no test |
+| Colormap — fusion path | `main.py:1388–1394` | `cv.resize(heat_map, thermal_size)` runs first, then `gray_to_thermal_bgr` on the upscaled grid. **Optimization candidate (Phase 1.4b):** swap order — LUT on native 80×62, then resize. `thermal_size` loaded from `load_homography` (`main.py:320`). | DOC (Phase 0 code trace) | no test |
 
 ### B.5 Motion
 
@@ -277,6 +279,8 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 | Session metrics | `metrics.py:ThesisRunMetrics` | Stage timing, env-class distribution, ML hit rate, ECE tracking | Engineering decision | no test |
 | JSON export | `metrics.py:metrics_write_run_manifest` | Writes `session_*.json` to `fusion_captures/metrics/` | Engineering decision | no test |
 | BRISQUE score | `nir_pipeline.py:compute_brisque_score` | No-reference IQA on NIR frame (sampled); optional | [71] BRISQUE | no test |
+| CONFIG fingerprint | `metrics.py:metrics_write_run_manifest` *(planned Phase 1.2)* | `pipeline_config_sha256`: SHA-256 over allowlist of pipeline-relevant CONFIG keys (`_VALID_OPT_OVERRIDES_KEYS` + extended set); `pipeline_config_keys` lists the allowlist for auditability | DOC (Phase 0 plan; not yet implemented) | no test |
+| Throttle snapshot | `metrics.py:ThesisRunMetrics.finalize` *(planned Phase 1.1)* | `experiment_context["throttle_snapshot"]`: vcgencmd throttle flag, temp, CPU freq glob — populated on RPi4, all-None on Mac (soft-fail) | DOC (Phase 0 plan; not yet implemented) | no test |
 
 ---
 
@@ -719,11 +723,19 @@ Script: `tools/sweep_clahe_clip.py` (implemented; requires committed NIR sample 
 Output: `docs/tables/clahe_clip_sweep.csv`.
 Current status: exits non-zero if no frames are staged under `data/training/`.
 
-**#6 — Stage timing on RPi4 (Part A §A.3)**
+**#6 — Stage timing on RPi4 (Part A §A.3) — Phase 2 target**
 
-Procedure: run `python -m smartbinocular` for ≥5 minutes on RPi4, then:
+Procedure: deploy optimized build (Phase 1 complete), run `python -m smartbinocular` for ≥5 minutes on RPi4, then:
 ```bash
 python tools/measure_stage_timing.py
 ```
 Output: `docs/tables/stage_timing_summary.csv` and `docs/tables/stage_timing_summary.md`.
 This is the only path to replace the **UNVERIFIED** budget claim in Part A §A.3 and in `README.md`.
+
+**Acceptance:** Report mean ± σ deltas vs baseline session `session_20260425-211623.json`. A null or
+negative result is acceptable evidence provided: (a) throttle snapshot is attached for interpretation,
+(b) `pipeline_config_sha256` between baseline and post-opt is recorded for reproducibility, and
+(c) thesis text frames the finding neutrally. Do not gate Phase 2 on a fixed improvement percentage.
+
+**Post-Phase 2 edit:** Update §A.3 table with new session means; record both session IDs and their
+`pipeline_config_sha256` values. Update status from `SWEEP (Mac host)` → `SWEEP (RPi4 post-opt)`.

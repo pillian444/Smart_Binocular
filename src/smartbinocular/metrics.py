@@ -8,18 +8,50 @@ once at startup beside capture metadata.
 
 from __future__ import annotations
 
+import glob as _glob
+import hashlib
 import json
 import math
 import os
 import platform
+import shutil
+import subprocess
 import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
-_METRICS_SCHEMA_VERSION = "1.4-opt"
+_METRICS_SCHEMA_VERSION = "1.5-opt"
+
+# Allowlist of CONFIG keys included in the pipeline fingerprint SHA-256.
+# Seeded from config._VALID_OPT_OVERRIDES_KEYS; extended with global pipeline knobs.
+# Adding a key here is safe; removing one changes the hash for existing sessions.
+_PIPELINE_FINGERPRINT_KEYS: frozenset = frozenset({
+    # Per-preset runtime overrides (mirrors _VALID_OPT_OVERRIDES_KEYS in config.py)
+    "nir_high_pct", "nir_saturate_at", "nir_gamma", "temporal_prev_weight",
+    "thermal_floor", "thermal_fg_threshold", "thermal_fg_max_ratio",
+    "fusion_alpha_boost", "display_l_max", "display_l_max_when_glare",
+    "nir_enhancer_clahe_clip_scale", "nir_enhancer_detail_strength",
+    "fog_dehaze_omega", "rain_median_frames",
+    "thermal_bilateral_d", "thermal_bilateral_sigma_color", "thermal_bilateral_sigma_space",
+    "thermal_high_pct", "thermal_saturate_at", "thermal_gamma",
+    "thermal_edge_strength", "thermal_agc_low_pct", "thermal_agc_high_pct",
+    # Global pipeline knobs that affect timing and quality
+    "fusion_warp_work_scale",
+    "nir_enhancer_proc_w",
+    "nir_enhancer_proc_h",
+    "nir_hybrid_update_rate",
+    "nir_optical_lite",
+    "thermal_colormap_levels",
+    "display_grade_mode",
+    "rpi_throughput",
+    "rpi_throughput_max",
+    "ml_confidence_threshold",
+    "ml_posterior_ema_alpha",
+    "fusion_alpha",
+})
 
 # Public aliases
 SCHEMA_VERSION = _METRICS_SCHEMA_VERSION
@@ -33,6 +65,53 @@ def _metrics_write_json(path: str, data: Dict[str, Any]) -> None:
 
 # Public alias
 write_metrics_json = _metrics_write_json
+
+
+def _capture_throttle_snapshot() -> Dict[str, Any]:
+    """Return CPU throttle state dict. All values are None on non-Pi hosts (soft-fail)."""
+    vcgencmd = shutil.which("vcgencmd") or "/usr/bin/vcgencmd"
+
+    throttled: Optional[str] = None
+    try:
+        throttled = subprocess.check_output(
+            [vcgencmd, "get_throttled"], timeout=2, stderr=subprocess.DEVNULL
+        ).decode().strip()
+    except (FileNotFoundError, subprocess.CalledProcessError, PermissionError, OSError):
+        pass
+
+    temp: Optional[str] = None
+    try:
+        temp = subprocess.check_output(
+            [vcgencmd, "measure_temp"], timeout=2, stderr=subprocess.DEVNULL
+        ).decode().strip()
+    except (FileNotFoundError, subprocess.CalledProcessError, PermissionError, OSError):
+        pass
+
+    cpu_freqs: Optional[List[int]] = None
+    try:
+        freq_paths = sorted(_glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq"))
+        if freq_paths:
+            cpu_freqs = []
+            for p in freq_paths:
+                with open(p) as _f:
+                    cpu_freqs.append(int(_f.read().strip()))
+    except (FileNotFoundError, PermissionError, OSError, ValueError):
+        pass
+
+    return {
+        "vcgencmd_throttled": throttled,
+        "vcgencmd_temp": temp,
+        "cpu_freq_khz": cpu_freqs,
+        "platform": platform.machine(),
+    }
+
+
+def compute_pipeline_config_sha256(cfg: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """Return (sha256_hex, sorted_allowlist_keys) for the pipeline-relevant CONFIG subset."""
+    filtered = {k: cfg[k] for k in sorted(_PIPELINE_FINGERPRINT_KEYS) if k in cfg}
+    blob = json.dumps(filtered, sort_keys=True, separators=(",", ":"), default=repr)
+    sha = hashlib.sha256(blob.encode()).hexdigest()
+    return sha, sorted(filtered.keys())
 
 
 def _metrics_mean(xs: List[float]) -> float:
@@ -121,6 +200,8 @@ class ThesisRunMetrics:
     nir_b_ema_coef: float = 0.18
     experiment_context: Dict[str, Any] = field(default_factory=dict)
     optimization_config: Dict[str, Any] = field(default_factory=dict)
+    # Full CONFIG dict for pipeline fingerprinting (set from main after CONFIG is built).
+    pipeline_config: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
     t0: float = field(default_factory=time.perf_counter)
     frame_count: int = 0
@@ -137,6 +218,8 @@ class ThesisRunMetrics:
     stage_profiler: Optional[Any] = field(default=None, repr=False)
     # Inner profiler for fusion_composite sub-stages (separate instance — StageProfiler is not re-entrant).
     fuse_stage_profiler: Optional[Any] = field(default=None, repr=False)
+    # Inner profiler for ThermalProcessor sub-stages (separate instance).
+    thermal_stage_profiler: Optional[Any] = field(default=None, repr=False)
     # BRISQUE per-bucket accumulators (sum, sum_sq, n) — O(1) memory
     _brisque_sums: Dict[str, float] = field(default_factory=dict, repr=False)
     _brisque_sum_sqs: Dict[str, float] = field(default_factory=dict, repr=False)
@@ -268,10 +351,18 @@ class ThesisRunMetrics:
             "rate_glare_nir_frames": round(self.glare_nir_frames / n, 5),
             "rate_glare_thermal_frames": round(self.glare_th_frames / n, 5),
             "thermal_warmup_frames_observed": self.thermal_not_ready_frames,
-            "experiment_context": self.experiment_context,
+            "experiment_context": {
+                **self.experiment_context,
+                "throttle_snapshot": _capture_throttle_snapshot(),
+            },
             "optimization_config": self.optimization_config,
             "platform": platform.platform(),
         }
+        # CONFIG fingerprint — present only when pipeline_config was wired from main.
+        if self.pipeline_config is not None:
+            sha, keys = compute_pipeline_config_sha256(self.pipeline_config)
+            result["pipeline_config_sha256"] = sha
+            result["pipeline_config_keys"] = keys
         # Attach per-stage timing only when a profiler was wired from ``main``.
         if self.stage_profiler is not None:
             try:
@@ -282,6 +373,12 @@ class ThesisRunMetrics:
         if self.fuse_stage_profiler is not None:
             try:
                 result["fuse_stage_timing_ms"] = self.fuse_stage_profiler.stats()
+            except Exception:
+                pass
+        # Thermal sub-stage breakdown — present only when thermal_stage_profiler is wired.
+        if self.thermal_stage_profiler is not None:
+            try:
+                result["thermal_stage_timing_ms"] = self.thermal_stage_profiler.stats()
             except Exception:
                 pass
         # BRISQUE per-bucket summary when any scores were recorded this session.
