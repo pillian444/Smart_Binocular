@@ -1,7 +1,7 @@
 """
 Consistency test: secondary_threshold_sweep.csv τ₂=0.20 row vs ml_gate_reference sidecar.
 
-Permitted reads: docs/tables/secondary_threshold_sweep.csv,
+Permitted reads: docs/tables/ml/secondary_threshold_sweep.csv,
                  models/production/env_classifier.json.
 No GPU, no joblib.load, no network.
 
@@ -18,7 +18,7 @@ import pathlib
 import pytest
 
 _REPO = pathlib.Path(__file__).parent.parent
-_SWEEP_CSV = _REPO / "docs/tables/secondary_threshold_sweep.csv"
+_SWEEP_CSV = _REPO / "docs/tables/ml/secondary_threshold_sweep.csv"
 _SIDECAR = _REPO / "models/production/env_classifier.json"
 _TAU1 = 0.62
 _TAU2 = 0.20

@@ -94,7 +94,7 @@ from smartbinocular.display_pipeline import (
     display_luminance_cap_bgr,
 )
 
-# NIR: night vs non-night (``legacy/final_fusion`` NIR_RAW_THRESHOLD=25; hysteresis in code only).
+# NIR: night vs non-night (``legacy/py/final_fusion.py`` NIR_RAW_THRESHOLD=25; hysteresis in code only).
 NIR_NIGHT_ENV_CLASSES = frozenset({"night_clear", "normal_night", "nir_night"})
 NIR_NON_NIGHT_RAW_CENTER = 25.0
 NIR_NON_NIGHT_HYST = 3.0

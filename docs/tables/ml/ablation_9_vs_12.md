@@ -4,7 +4,8 @@
 **Train data:** `data/training/from_logs_train_a.jsonl` (10 182 samples, seed=42, 85/15 split)  
 **Test data:** `data/training/from_logs_test.jsonl` (2 113 samples — touched once per model)  
 **Models:** `models/ablation/rf_optical_12.joblib`, `models/ablation/rf_optical_9.joblib`  
-**Full sweep CSVs:** `docs/tables/ablation_12feat_threshold_sweep.csv`, `docs/tables/ablation_9feat_threshold_sweep.csv`
+**Full sweep CSVs:** `docs/tables/ml/ablation_12feat_threshold_sweep.csv`, `docs/tables/ml/ablation_9feat_threshold_sweep.csv`  
+**Reliability diagrams (night classes):** `docs/figures/ml/ablation/rf_optical_*_reliability_*.png` (joblib artifacts remain under `models/ablation/`)
 
 ---
 

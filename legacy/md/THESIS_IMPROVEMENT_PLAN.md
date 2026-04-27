@@ -130,7 +130,7 @@ Offline training (Mac) and code instrumentation.
 
 ### P2-F. Deployment hardening (docs)
 
-- `../legacy/DEPLOY_HARDENING.md` — `uv sync --frozen`, JSONL whitelist, hashes; mark HW items out of scope.
+- `DEPLOY_HARDENING.md` — `uv sync --frozen`, JSONL whitelist, hashes; mark HW items out of scope.
 
 ---
 
@@ -206,7 +206,7 @@ Chapters / tables, **night-vision** only.
 | P2-C data | `tools/…`, `label_mapping.yaml` | existing tooling |
 | P2-D epistemic | `ml_inference.py` | calibrated trees path |
 | P2-E signing | `tools/sign_model.py`, `verify_model.py`, `ml_inference.py` | minisign |
-| P2-F docs | `../legacy/DEPLOY_HARDENING.md` | — |
+| P2-F docs | `DEPLOY_HARDENING.md` | — |
 | **3b pipeline** | `main.py`, `display_pipeline.py`, `config.py`, `metrics.py`, `hardware.py` | OpenCV, NumPy |
 | P3-A–E | thesis text + scripts | P1/P2/3b outputs |
 
@@ -228,7 +228,7 @@ Chapters / tables, **night-vision** only.
 |------|--------|--------------|-----------|
 | 1 | Phase 1 | Constrained calibrated RF; 9-feat ablation; reliability/ECE night; session manifest; homography Q; 3 test files | None |
 | 2 | 2A–2B | BRISQUE A/D/E/F; stage profiler; RPi 3-profile run | RPi |
-| 3 | 2C–2F | Night data audit; epistemic log; model signing; `../legacy/DEPLOY_HARDENING.md` | None |
+| 3 | 2C–2F | Night data audit; epistemic log; model signing; `DEPLOY_HARDENING.md` | None |
 | **—** | **3b** | **Pipeline: fusion/blend/metrics; session JSON; field timing** | **RPi** |
 | 4 | 3A | Calibration chapter draft + threshold sweep | None |
 | 5 | 3B–3C | Night-bucket chapter; domain-shift study | None |
@@ -291,7 +291,7 @@ If thesis or product direction **no longer requires** the full original Phases 1
 
 **`fusion_composite` sub-profiling landed.** Seven `_fuse_sp` sub-stages are now instrumented inside the `fg_mask` branch (`fuse_nir_resize`, `fuse_thermal_prep`, `fuse_colormap`, `fuse_warp_prep`, `fuse_warp_perspective`, `fuse_blur_fg`, `fuse_blend_math`). `ThesisRunMetrics.fuse_stage_profiler` is wired; the next field session on RPi will write `fuse_stage_timing_ms` to the session JSON, providing per-sub-stage mean ± std. The `fusion_warp_work_scale` trade-study and any NEON-level changes remain **pending until RPi sub-stage baseline is in hand** — do not optimise before measuring.
 
-S4 / luma gate trade-off is documented in `../legacy/DEPLOY_HARDENING.md` § 8. No code change made; `display_luma_cap_glare_gate: True` remains the operational default.
+S4 / luma gate trade-off is documented in `DEPLOY_HARDENING.md` § 8. No code change made; `display_luma_cap_glare_gate: True` remains the operational default.
 
 *Rename, merge, or delete this subsection when P1–3 and 3b are either **done** or **explicitly descoped**.*
 

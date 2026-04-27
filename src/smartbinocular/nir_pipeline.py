@@ -70,7 +70,7 @@ def compute_brisque_score(frame: np.ndarray) -> Optional[float]:
 
 def _min_filter(arr: np.ndarray, ksize: int) -> np.ndarray:
     """Morphological min filter: OpenCV erode (primary — ~30× faster than scipy on aarch64).
-    SciPy path retained for reference but not used; see docs/tables/morph_microbench.csv."""
+    SciPy path retained for reference but not used; see docs/tables/timing/morph_microbench.csv."""
     kernel = cv.getStructuringElement(cv.MORPH_RECT, (ksize, ksize))
     return cv.erode(arr.astype(np.float32), kernel)
 

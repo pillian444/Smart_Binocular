@@ -10,9 +10,9 @@ Inputs:
     at least one of the keys: "stage_timing_ms" or "fuse_stage_timing_ms".
 
 Outputs:
-    docs/tables/stage_timing_summary.csv  — one row per stage; columns:
+    docs/tables/timing/stage_timing_summary.csv  — one row per stage; columns:
         stage, n_frames, mean_ms, p50_ms, p95_ms, p99_ms
-    docs/tables/stage_timing_summary.md   — markdown table of the same data
+    docs/tables/timing/stage_timing_summary.md   — markdown table of the same data
 
 Failure mode:
     If no session files are found, the script prints a clear message and exits
@@ -35,7 +35,7 @@ def _parse_args():
     p.add_argument("--session-dir", default=None,
                    help="Directory to search for session_*.json (default: fusion_captures/metrics/)")
     p.add_argument("--out-dir", default=None,
-                   help="Output directory (default: docs/tables/)")
+                   help="Output directory (default: docs/tables/timing/)")
     return p.parse_args()
 
 
@@ -53,7 +53,7 @@ def main():
     repo = pathlib.Path(__file__).parent.parent
 
     session_dir = pathlib.Path(args.session_dir) if args.session_dir else repo / "fusion_captures/metrics"
-    out_dir = pathlib.Path(args.out_dir) if args.out_dir else repo / "docs/tables"
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else repo / "docs/tables/timing"
 
     files = _find_session_files(session_dir)
     if not files:

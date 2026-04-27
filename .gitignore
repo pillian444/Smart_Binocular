@@ -37,4 +37,5 @@ data/_staging/
 
 # -- Weekly report files ───────────────────────────────────────────────────────
 weekly_report/
-weekly_report.mddata/eval/nir_val/clahe_frames/
+weekly_report.md
+data/eval/nir_val/clahe_frames/

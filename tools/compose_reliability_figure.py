@@ -7,9 +7,9 @@ or a 1x3 night-only strip.
 Usage:
     python tools/compose_reliability_figure.py
     python tools/compose_reliability_figure.py --stem rf_phase1_retrain_optical12
-    python tools/compose_reliability_figure.py --layout 3x3 --out docs/figures/reliability_all_env_classes.png
+    python tools/compose_reliability_figure.py --layout 3x3 --out docs/figures/ml/reliability/reliability_all_env_classes.png
     python tools/compose_reliability_figure.py --layout 1x3 --classes night_clear normal_night nir_night \\
-        --out docs/figures/reliability_night_classes.png
+        --out docs/figures/ml/reliability/reliability_night_classes.png
 """
 
 from __future__ import annotations
@@ -28,9 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 _NIGHT_DEFAULT = ["night_clear", "normal_night", "nir_night"]
 DEFAULT_STEM = "rf_phase1_retrain_optical12"
 # Per-class reliability PNGs (from train_classifier plot_reliability); kept under docs/ so models/baseline can stay small.
-DEFAULT_SRC = ROOT / "docs" / "figures" / "ml_reliability_sources"
-DEFAULT_OUT_NIGHT = ROOT / "docs" / "figures" / "reliability_night_classes.png"
-DEFAULT_OUT_ALL = ROOT / "docs" / "figures" / "reliability_all_env_classes.png"
+DEFAULT_SRC = ROOT / "docs" / "figures" / "ml" / "reliability"
+DEFAULT_OUT_NIGHT = ROOT / "docs" / "figures" / "ml" / "reliability" / "reliability_night_classes.png"
+DEFAULT_OUT_ALL = ROOT / "docs" / "figures" / "ml" / "reliability" / "reliability_all_env_classes.png"
 
 
 def _load_env_classes() -> List[str]:

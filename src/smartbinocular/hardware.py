@@ -22,7 +22,7 @@ import numpy as np
 import cv2 as cv
 
 try:
-    # Production Pi: Meridian senxor (same as legacy/fusion_live_optimized.py)
+    # Production Pi: Meridian senxor (same as legacy/py/fusion_live_optimized.py)
     from senxor.mi48 import MI48
     from senxor.utils import data_to_frame
     from senxor.interfaces import SPI_Interface, I2C_Interface
@@ -232,7 +232,7 @@ class ThermalCapture(threading.Thread):
                 img = data_to_frame(data, self.mi48.fpa_shape)
                 if img is None or img.size == 0:
                     continue
-                # Match legacy/fusion_live_optimized.py: uint8 before NORM_MINMAX (avoids minMaxIdx depth/assert
+                # Match legacy/py/fusion_live_optimized.py: uint8 before NORM_MINMAX (avoids minMaxIdx depth/assert
                 # on float frames during MI48 boot). Constant frames: skip normalize (max==min).
                 img_u8 = np.asarray(img, dtype=np.uint8)
                 _mn = int(np.min(img_u8))

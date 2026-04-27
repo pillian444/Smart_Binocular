@@ -1,6 +1,6 @@
 # SmartBinocular — Pipeline (tổng quan & chi tiết)
 
-Tài liệu tham chiếu cho runtime **`src/smartbinocular/`**; `main.py` điều phối toàn bộ. `legacy/` **không** nằm trên đường chạy thật.
+Tài liệu tham chiếu cho runtime **`src/smartbinocular/`**; `main.py` điều phối toàn bộ. `legacy/md/` và `legacy/py/` **không** nằm trên đường chạy thật.
 
 **Cách đọc:** (1) **Chỉ mục S1–S12** dưới đây. (2) **Sơ đồ tổng** — mô tả *phụ thuộc dữ liệu & cấu hình* giữa các khối; **không** thay cho thứ tự gọi hàm (xem **§3**). (3) **Bảng 1.1** — **mỗi nhãn trên sơ đồ** có một dòng, tên cột 1 trùng nhãn. (4) **Bảng 1.2** — chỉ các bước **bật/tắt** được (config/CLI/runtime); *không* liệt kê khối đã gỡ khỏi mã. (5) **§3** = thứ tự thực trong `main.py`. (6) **8 mục chi tiết** (sơ đồ + bảng cùng nhãn). (7) Phụ lục.
 

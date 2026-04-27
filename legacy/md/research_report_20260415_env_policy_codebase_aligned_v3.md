@@ -75,12 +75,12 @@ The following files were read before any literature synthesis. All symbol names,
 
 ### 1.4 Relationship to Prior Reports
 
-Two prior reports are archived alongside this file in `legacy/`. This report supersedes both:
+Two prior reports are archived alongside this file in `legacy/md/`. This report supersedes both:
 
 - `research_report_20260415_env_classification_fusion_policy.md` (deep mode, ~4,800 words) — incorrect sensor assumption; predates codebase read.
 - `research_report_20260415_env_classification_fusion_policy_ultradeep.md` (ultradeep, ~16,000 words) — correct sensor framing but invented some taxonomy not matching `ENV_CLASSES`; predates codebase read.
 
-**Newer:** optical bucket policy is in [`docs/research_report_20260415_env_policy_branching_optical_v4.md`](../docs/research_report_20260415_env_policy_branching_optical_v4.md) (repo root path `docs/`).
+**Newer:** optical bucket policy is in [`docs/research_report_20260415_env_policy_branching_optical_v4.md`](../../docs/research_report_20260415_env_policy_branching_optical_v4.md) (repo root path `docs/`).
 
 This v3.0 report does not duplicate those reports verbatim. It references their themes where they remain valid and corrects or extends where the codebase diverges.
 

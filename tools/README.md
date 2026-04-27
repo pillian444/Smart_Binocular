@@ -2,7 +2,7 @@
 
 **Tổng quan thư mục:** công cụ **offline** để trích `FeatureRecord` → JSONL, gộp/cân bằng, split train/test stratified, validate/check — không chạy trong vòng lặp 60 FPS trên RPi. Tổng quan sản phẩm và thiết bị: [`README.md`](../README.md). Báo cáo sprint gần nhất: [`../weekly_report/week_3.md`](../weekly_report/week_3.md).
 
-Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classifier ENV (offline trên Mac/Linux), không chạy trên RPi. Chi tiết layout dataset cục bộ: [`docs/DATASET_LOCAL_STATUS.md`](../docs/DATASET_LOCAL_STATUS.md). Kế hoạch ràng buộc (C1–C10, archive): [`legacy/OFFLINE_ML_PLAN.md`](../legacy/OFFLINE_ML_PLAN.md).
+Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classifier ENV (offline trên Mac/Linux), không chạy trên RPi. Chi tiết layout dataset cục bộ: [`docs/DATASET_LOCAL_STATUS.md`](../docs/DATASET_LOCAL_STATUS.md). Kế hoạch ràng buộc (C1–C10, archive): [`legacy/md/OFFLINE_ML_PLAN.md`](../legacy/md/OFFLINE_ML_PLAN.md).
 
 ## Công cụ
 
@@ -14,10 +14,10 @@ Thư mục này chứa script **chuẩn bị dữ liệu và train** cho classif
 | [`check_features.py`](check_features.py) | Phân phối lớp, phương sai feature, cảnh báo chất lượng |
 | [`mix_datasets.py`](mix_datasets.py) | Gộp / lọc / cân bằng nhiều JSONL → một file train (ví dụ `data/training/optical_only.jsonl`) |
 | [`split_stratified_jsonl.py`](split_stratified_jsonl.py) | Chia **train / test** theo từng lớp (mặc định 85/15) từ thư mục per-class hoặc một JSONL đã merge |
-| [`threshold_sweep.py`](threshold_sweep.py) | Sweep **τ₁** (max proba) trên tập test; ghi [docs/tables/threshold_sweep.csv](../docs/tables/threshold_sweep.csv) |
-| [`secondary_threshold_sweep.py`](secondary_threshold_sweep.py) | Sweep **τ₂** (top-2) với `compose_env_from_ml_top2` thật; ghi [secondary_threshold_sweep.csv](../docs/tables/secondary_threshold_sweep.csv) |
+| [`threshold_sweep.py`](threshold_sweep.py) | Sweep **τ₁** (max proba) trên tập test; ghi [docs/tables/ml/threshold_sweep.csv](../docs/tables/ml/threshold_sweep.csv) |
+| [`secondary_threshold_sweep.py`](secondary_threshold_sweep.py) | Sweep **τ₂** (top-2) với `compose_env_from_ml_top2` thật; ghi [secondary_threshold_sweep.csv](../docs/tables/ml/secondary_threshold_sweep.csv) |
 
-**Lý do chọn cặp ngưỡng toàn cục (τ₁, τ₂), ý nghĩa sweep vs runtime:** [`../docs/tables/ML_GATE_RATIONALE.md`](../docs/tables/ML_GATE_RATIONALE.md).
+**Lý do chọn cặp ngưỡng toàn cục (τ₁, τ₂), ý nghĩa sweep vs runtime:** [`../docs/tables/ml/ML_GATE_RATIONALE.md`](../docs/tables/ml/ML_GATE_RATIONALE.md).
 
 Train model: [`../models/train_classifier.py`](../models/train_classifier.py) (không nằm trong `tools/`).
 
@@ -135,7 +135,7 @@ Chạy `python tools/<script>.py --help` để xem đủ tham số.
 2. **`mix_datasets.py`** → `data/training/optical_only.jsonl`, rồi **`train_classifier.py`** (baseline).
 3. **Không bắt buộc Image2Weather** nếu đã đủ mẫu; bổ sung sau nếu cần đa dạng weather.
 4. **Lớp ENV thiếu** — chủ yếu **field RPi**; `tools/label_session.py` trong plan **chưa có** trong repo.
-5. **Production** — chỉ sau Phase 3C trên RPi (C6 trong `legacy/OFFLINE_ML_PLAN.md`).
+5. **Production** — chỉ sau Phase 3C trên RPi (C6 trong `legacy/md/OFFLINE_ML_PLAN.md`).
 
 ## Phụ thuộc
 

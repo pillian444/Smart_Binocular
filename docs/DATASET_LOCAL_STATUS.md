@@ -29,7 +29,7 @@
 | **Weather 11-class** (Kaggle) | Đã tải | 6862 ảnh, 11 thư mục lớp |
 | **Image2Weather** | Không dùng | Có thể bổ sung sau nếu cần |
 | **Backlight** | Đã tải (local) | `python tools/offline_pipeline.py --dataset backlight --input-dir data/weather/backlight --output logs/ml/offline_backlight.jsonl` |
-| **LLVIP / KAIST** | Optional | Thermal / night — xem [`legacy/OFFLINE_ML_PLAN.md`](../legacy/OFFLINE_ML_PLAN.md) |
+| **LLVIP / KAIST** | Optional | Thermal / night — xem [`legacy/md/OFFLINE_ML_PLAN.md`](../legacy/md/OFFLINE_ML_PLAN.md) |
 | **Landscape image colorization** (Kaggle) | Tham khảo / optional | Ảnh cảnh quan (grayscale–color / colorization). **Nguồn:** [kaggle.com/datasets/theblackmamba31/landscape-image-colorization](https://www.kaggle.com/datasets/theblackmamba31/landscape-image-colorization). Chưa gắn `--dataset` trong `offline_pipeline.py` — tải về cục bộ nếu cần (gợi ý: `data/weather/landscape_colorization/`). |
 
 ---

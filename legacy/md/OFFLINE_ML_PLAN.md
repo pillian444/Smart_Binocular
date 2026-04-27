@@ -1024,7 +1024,7 @@ Lưu cùng model: {"rf": rf, "scalers": scalers, "feature_set": ..., "training_m
 | `src/smartbinocular/utils.py` | Thêm `MLLogger`: thread-safe async JSONL writer, `log(record: FeatureRecord)`, `close()` |
 | `src/smartbinocular/config.py` | Thêm: `ML_LOG_ENABLED: bool = False`, `ML_LOG_DIR: str = "logs/ml"`, `ML_LOG_INTERVAL: int = 5` |
 | `src/smartbinocular/main.py` | Wire FeatureExtractor + MLLogger. Wrapped trong `if ML_LOG_ENABLED`. Thermal features chỉ extract khi `thermal_available`. |
-| `legacy/ML_HYBRID_SYSTEM_PLAN.md` | Thêm note: "Phase 3 restructured — xem `OFFLINE_ML_PLAN.md` v3.0" |
+| `legacy/md/ML_HYBRID_SYSTEM_PLAN.md` | Thêm note: "Phase 3 restructured — xem `OFFLINE_ML_PLAN.md` v3.0" |
 | `pyproject.toml` | Optional deps group `[ml-tools]`: scikit-learn, matplotlib, tqdm, joblib, pyyaml |
 
 ### FILES NOT TO TOUCH
@@ -1037,7 +1037,7 @@ src/smartbinocular/display_pipeline.py
 src/smartbinocular/motion.py             ← read-only import từ feature_extractor
 src/smartbinocular/env_presets.py
 src/smartbinocular/metrics.py
-legacy/
+legacy/md/
 ```
 
 ---

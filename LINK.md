@@ -251,7 +251,7 @@ These are **not** peer-reviewed articles; cite as manuals, **dataset repositorie
 | “Deep research” lightweight NIR: CLAHE, RGF, FPGA IR, Retinex surveys | [28]–[32] |
 | IR–visible fusion (multiscale + sparse low-rank) | [33] |
 | Grayscale / NIR dataset channel (`nir` vs `rgb`), domain gap | [34] |
-| Weekly narrative + pipeline metrics (see `weekly_report/week_3.md`) | [27], [69]–[70], [77]; thesis plan: `docs/THESIS_IMPROVEMENT_PLAN.md` |
+| Weekly narrative + pipeline metrics (see `weekly_report/week_3.md`) | [27], [69]–[70], [77]; thesis plan (archive): `legacy/md/THESIS_IMPROVEMENT_PLAN.md` |
 
 ---
 

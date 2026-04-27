@@ -16,6 +16,6 @@
 | transition | 0.0210 |
 | nir_night | 0.0145 |
 
-**Worst class:** `normal_day` (0.0427) — still &lt; 0.05. Global gates in `config.py` are supported by this table + [threshold_sweep.csv](threshold_sweep.csv). See archived plan [../../legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md](../../legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md); current thesis traceability: [../PIPELINE_EVIDENCE_REGISTER.md](../PIPELINE_EVIDENCE_REGISTER.md).
+**Worst class:** `normal_day` (0.0427) — still &lt; 0.05. Global gates in `config.py` are supported by this table + [threshold_sweep.csv](threshold_sweep.csv). See archived plan [../../../legacy/md/ML_PER_CLASS_CONFIDENCE_PLAN.md](../../../legacy/md/ML_PER_CLASS_CONFIDENCE_PLAN.md); current thesis traceability: [../../PIPELINE_EVIDENCE_REGISTER.md](../../PIPELINE_EVIDENCE_REGISTER.md).
 
 **See also (why τ₁/τ₂ were chosen, sweep methodology):** [ML_GATE_RATIONALE.md](ML_GATE_RATIONALE.md).

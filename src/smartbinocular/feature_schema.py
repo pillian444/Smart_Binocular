@@ -4,7 +4,7 @@ Consumed by ``feature_extractor``, ``ml_inference.EnvClassifier``, and ``main`` 
 building JSONL training or inference records. Feature names must stay in sync with
 offline training code.
 
-CONSTRAINTS enforced here (from legacy/OFFLINE_ML_PLAN.md):
+CONSTRAINTS enforced here (from legacy/md/OFFLINE_ML_PLAN.md):
   C7  — No temporal feature simulation from still images.
         Temporal features are None unless has_temporal=True is asserted by the caller.
   C8  — No zero-imputation for missing optional features.

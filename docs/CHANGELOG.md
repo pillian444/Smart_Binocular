@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased] — Docs layout: tables/figures + legacy/md (2026-04-27)
+
+### Changed
+
+- **`docs/tables/`** grouped into **`timing/`**, **`iqa/`**, **`ml/`** with **[`tables/README.md`](tables/README.md)** index; tool defaults (`measure_stage_timing`, `sweep_clahe_clip`, `sweep_kalman_qr`, threshold sweeps) updated.
+- **`docs/figures/`** grouped into **`iqa/`**, **`ml/reliability/`**, **`ml/ablation/`** with **[`figures/README.md`](figures/README.md)**; composed reliability PNGs live under `ml/reliability/`.
+- **Thesis syntheses / improvement plan** moved to **`legacy/md/`** (root); **`docs/THESIS_OPEN_QUESTIONS.md`** removed — content merged into **`PIPELINE_EVIDENCE_REGISTER.md`** § *Thesis open questions (frozen scope)*.
+- **Ablation reliability PNGs** moved from **`models/ablation/*.png`** → **`docs/figures/ml/ablation/`** (joblib/json stay in `models/ablation/`).
+- **`legacy/py/`** added at repo root (placeholder README for future archived scripts).
+- **Root-level `legacy/*.md`** consolidated under **`legacy/md/`**; **`legacy/*.py`** under **`legacy/py/`** (monolith + historical scripts). Index: **`legacy/README.md`**, **`legacy/md/README.md`**, **`legacy/py/README.md`**.
+
+### Updated references
+
+- Root **`README.md`**, **`docs/README.md`**, **`legacy/*`**, **`tools/README.md`**, **`models/README.md`**, tests reading sweep CSVs, **`config.py`** comment, **`nir_pipeline.py`** microbench path.
+
+---
+
 ## [Unreleased] — Docs cleanup + baseline folder trim (2026-04-25)
 
 ### Added

@@ -1,7 +1,7 @@
 """
 Consistency test: threshold_sweep.csv τ₁=0.62 row vs ml_gate_reference sidecar.
 
-Permitted reads: docs/tables/threshold_sweep.csv, models/production/env_classifier.json.
+Permitted reads: docs/tables/ml/threshold_sweep.csv, models/production/env_classifier.json.
 No GPU, no joblib.load, no network.
 
 sweep_format_version: 1
@@ -17,7 +17,7 @@ import pathlib
 import pytest
 
 _REPO = pathlib.Path(__file__).parent.parent
-_SWEEP_CSV = _REPO / "docs/tables/threshold_sweep.csv"
+_SWEEP_CSV = _REPO / "docs/tables/ml/threshold_sweep.csv"
 _SIDECAR = _REPO / "models/production/env_classifier.json"
 _TAU = 0.62
 _TOL = 1e-4

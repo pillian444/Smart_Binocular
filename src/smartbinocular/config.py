@@ -152,7 +152,7 @@ CONFIG: Dict[str, Any] = {
     "nir_schmitt_raw_on": 30.0,
     "nir_schmitt_dim_on": 18.0,
     # Thermal temporal smoothing. 0.78 was too slow to respond at 9 fps (time-constant ~500 ms).
-    # ``legacy/final_fusion`` uses 0.65; slightly higher values trade smoothness vs lag.
+    # ``legacy/py/final_fusion.py`` uses 0.65; slightly higher values trade smoothness vs lag.
     "thermal_3dnr_alpha": 0.65,
     # After 3DNR, only the enhanced branch (AGC/EE) — not used for detect_src / heat_map / fg_mask.
     # Off on RPi: ``bilateralFilter`` on 80×62 is a measurable chunk of ``thermal_proc``.
@@ -161,19 +161,19 @@ CONFIG: Dict[str, Any] = {
     "thermal_bilateral_sigma_color": 15.0,
     "thermal_bilateral_sigma_space": 5.0,
     # Foreground mask: if morph-cleaned FG covers more than this fraction of 80×62, mask is zeroed.
-    # ``legacy/final_fusion`` uses 0.5.
+    # ``legacy/py/final_fusion.py`` uses 0.5.
     "thermal_fg_max_ratio": 0.5,
     # False-color LUT for thermal + fusion heatmap: numpy index into a precomputed table (no applyColorMap).
     # 32|64|128|256 — lower reduces work slightly and can add mild banding.
     "thermal_colormap_levels": 256,
     # Heatmap upscale: linear is cheaper than cubic (fusion overlay).
     "fusion_heatmap_interpolation": "linear",  # "linear" | "cubic" | "nearest"
-    # ``legacy/final_fusion``: GaussianBlur(7, 7, 2.0) on warped fg mask.
+    # ``legacy/py/final_fusion.py``: GaussianBlur(7, 7, 2.0) on warped fg mask.
     "fusion_mask_blur_ksize": 7,
     "fusion_mask_blur_sigma": 2.0,
     # Skip a second edge-enhance on the heatmap before colormap (saves a Laplacian on small map).
     "fusion_skip_heatmap_display_edge_enhance": True,
-    # "fg_mask" matches ``legacy/final_fusion`` overlay. "gradient" heat-weights alpha without binary gating.
+    # "fg_mask" matches ``legacy/py/final_fusion.py`` overlay. "gradient" heat-weights alpha without binary gating.
     "fusion_overlay_mode": "fg_mask",
     # In gradient mode: scales warped heat norm before multiplying user alpha (legacy default 0.6).
     "fusion_thermal_base_alpha": 0.6,
@@ -204,7 +204,7 @@ CONFIG: Dict[str, Any] = {
     "ML_INFERENCE_ENABLED": True,
     "ML_INFERENCE_INTERVAL": 15,  # run inference every N frames (decoupled from ML_LOG_INTERVAL)
     # ── ML routing (NIR optical bucket dispatch) ─────────────────────────────
-    # Top-1: docs/tables/ML_GATE_RATIONALE.md — threshold_sweep on from_logs_test: τ=0.62 → macro F1 (night) 0.9835; abstain 12.8%. Optional 0.65: F1 0.9866, abstain 14.9%.
+    # Top-1: docs/tables/ml/ML_GATE_RATIONALE.md — threshold_sweep on from_logs_test: τ=0.62 → macro F1 (night) 0.9835; abstain 12.8%. Optional 0.65: F1 0.9866, abstain 14.9%.
     "ml_confidence_threshold": 0.62,
     # Top-2: secondary_threshold_sweep + compose; p90(p2 | p1≥0.62)≈0.20 on same hold-out → natural gate. τ2=0.22 → ~3.4% frames with hint vs ~4.7% at 0.20.
     "ml_secondary_confidence_threshold": 0.20,

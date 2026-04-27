@@ -15,11 +15,11 @@ takes the top-1 and top-2 class probabilities from ``predict_proba`` and calls
 This does *not* optimize a single scalar “accuracy of hints” (no ground-truth
 second label); it characterizes the **traded volume of secondary hints** vs τ₂
 so τ₂ can be chosen together with the compositor rules. Pair with
-``docs/tables/threshold_sweep.csv`` and OOF ECE in the model sidecar.
+``docs/tables/ml/threshold_sweep.csv`` and OOF ECE in the model sidecar.
 
 Usage:
     .venv/bin/python tools/secondary_threshold_sweep.py
-    .venv/bin/python tools/secondary_threshold_sweep.py --primary 0.62 --out docs/tables/secondary_threshold_sweep.csv
+    .venv/bin/python tools/secondary_threshold_sweep.py --primary 0.62 --out docs/tables/ml/secondary_threshold_sweep.csv
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ from smartbinocular.feature_schema import (
 
 DEFAULT_BUNDLE = ROOT / "models" / "production" / "env_classifier.joblib"
 DEFAULT_DATASET = ROOT / "data" / "training" / "from_logs_test.jsonl"
-DEFAULT_OUT = ROOT / "docs" / "tables" / "secondary_threshold_sweep.csv"
+DEFAULT_OUT = ROOT / "docs" / "tables" / "ml" / "secondary_threshold_sweep.csv"
 
 # Finer than primary grid — secondary is typically lower
 TAU2_GRID = [

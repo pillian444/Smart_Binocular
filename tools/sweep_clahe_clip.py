@@ -13,9 +13,9 @@ Inputs:
     For other buckets, change --bucket and point to the appropriate sub-directory.
 
 Outputs:
-    docs/tables/clahe_clip_sweep.csv  — one row per (frame_name, clip_value):
+    docs/tables/iqa/clahe_clip_sweep.csv  — one row per (frame_name, clip_value):
         frame, clip, log_rms_contrast, pct_saturated_new, pct_crushed_new
-    docs/tables/clahe_clip_sweep_summary.md — per-clip aggregated means
+    docs/tables/iqa/clahe_clip_sweep_summary.md — per-clip aggregated means
 
 Metrics:
     log_rms_contrast  = std(log(L + 1)) after CLAHE — quantifies global contrast lift
@@ -48,7 +48,7 @@ def _parse_args():
     p.add_argument("--frame-dir", default=None,
                    help="Directory containing NIR sample frames (PNG/JPG)")
     p.add_argument("--out-dir", default=None,
-                   help="Output directory (default: docs/tables/)")
+                   help="Output directory (default: docs/tables/iqa/)")
     p.add_argument("--clips", default="0.5,1.0,2.0,3.0,4.0,6.0,8.0",
                    help="Comma-separated CLAHE clip values to sweep")
     p.add_argument("--bucket", default="B",
@@ -103,7 +103,7 @@ def main():
         ]
         frame_dir = next((d for d in candidates if d.exists()), candidates[0])
 
-    out_dir = pathlib.Path(args.out_dir) if args.out_dir else repo / "docs/tables"
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else repo / "docs/tables/iqa"
     clips = [float(c.strip()) for c in args.clips.split(",")]
 
     frames = _find_frames(frame_dir)

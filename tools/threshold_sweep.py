@@ -11,7 +11,7 @@ Usage:
     python tools/threshold_sweep.py
     python tools/threshold_sweep.py --bundle models/production/env_classifier.joblib \
                                     --dataset data/training/from_logs_test.jsonl \
-                                    --out docs/tables/threshold_sweep.csv
+                                    --out docs/tables/ml/threshold_sweep.csv
 
 See also: ``tools/secondary_threshold_sweep.py`` for a grid over τ₂ (top-2) with fixed τ₁
 and the real :func:`compose_env_from_ml_top2` compositor.
@@ -60,7 +60,7 @@ NIGHT_NAMES = ["night_clear", "normal_night", "nir_night"]
 
 DEFAULT_BUNDLE = ROOT / "models" / "production" / "env_classifier.joblib"
 DEFAULT_DATASET = ROOT / "data" / "training" / "from_logs_test.jsonl"
-DEFAULT_OUT = ROOT / "docs" / "tables" / "threshold_sweep.csv"
+DEFAULT_OUT = ROOT / "docs" / "tables" / "ml" / "threshold_sweep.csv"
 
 
 def load_dataset(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

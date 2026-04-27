@@ -268,7 +268,7 @@ class KalmanThermalBackground:
 class ThermalProcessor:
     """Full thermal stack: 3DNR → background → heat map / fg mask → display branch.
 
-    Matches ``legacy/final_fusion`` when ``use_kalman_background`` is False: EMA cold-frame
+    Matches ``legacy/py/final_fusion.py`` when ``use_kalman_background`` is False: EMA cold-frame
     :class:`ThermalBackgroundModel`, and heat/foreground from **denoised** only (not anti-glare
     or detail-mix paths).
     """

@@ -129,7 +129,7 @@ Nhãn dữ liệu chỉ cho biết **một lớp đúng mỗi dòng** (multiclas
 
 ## 6. Hạn chế phương pháp
 
-- **Tập test** (`from_logs_test.jsonl`) phản ánh dữ liệu đã thu; **môi trường RPi tại hiện trường** có thể lệch — nên vẫn cần **Phase 3C** (đánh giá trên thiết bị) như [DEPLOY_ML_MODEL.md](../../legacy/DEPLOY_ML_MODEL.md).
+- **Tập test** (`from_logs_test.jsonl`) phản ánh dữ liệu đã thu; **môi trường RPi tại hiện trường** có thể lệch — nên vẫn cần **Phase 3C** (đánh giá trên thiết bị) như [DEPLOY_ML_MODEL.md](../../legacy/md/DEPLOY_ML_MODEL.md).
 - Sweep τ₁ dùng **max proba = p₁**; EMA trên thiết bị làm mượt vector — tỷ lệ abstain thực tế có thể lệch nhẹ, nhưng **thứ tự** ưu tiên τ vẫn hợp lý.
 - τ₂ **không** tối ưu theo F1 gợi ý; chỉ **gắn** với phân bố p₂ + tần suất hint qua compositor.
 
@@ -148,8 +148,8 @@ Sau mỗi lần **retrain lớn** (đổi JSONL / model):
 
 ```bash
 # Cần .venv với [ml-tools] (scikit-learn, …)
-.venv/bin/python tools/threshold_sweep.py --out docs/tables/threshold_sweep.csv
-.venv/bin/python tools/secondary_threshold_sweep.py --primary 0.62 --out docs/tables/secondary_threshold_sweep.csv
+.venv/bin/python tools/threshold_sweep.py --out docs/tables/ml/threshold_sweep.csv
+.venv/bin/python tools/secondary_threshold_sweep.py --primary 0.62 --out docs/tables/ml/secondary_threshold_sweep.csv
 ```
 
 Cập nhật lại **bảng số** trong tài liệu này nếu CSV thay đổi đáng kể; sau đó rà lại ghi chú trong `config.py` / `env_classifier.json`.

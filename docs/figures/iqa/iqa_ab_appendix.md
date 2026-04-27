@@ -3,8 +3,8 @@
 **Generated:** 2026-04-27  
 **run_mode:** `still_image_cold_start_mode` (see limitations §6)  
 **Source data:** `data/eval/nir_val/manifest.csv` (145 images, seed=42)  
-**Full metrics:** `docs/tables/batch_nir_iqa.csv`  
-**CLAHE sweep:** `docs/tables/clahe_clip_sweep_summary.md`
+**Full metrics:** `docs/tables/iqa/batch_nir_iqa.csv`  
+**CLAHE sweep:** `docs/tables/iqa/clahe_clip_sweep_summary.md`
 
 ---
 
@@ -169,7 +169,7 @@ Sweep over 89 night-class images (night\_clear + nir\_night + normal\_night), 7 
 
 ## 6. Limitations
 
-1. **Still-image cold-start mode** — `HybridNIREnhancer` constructed with `update_rate=1`, `reset()` called per image. This forces the heavy channel-estimation path on every image and clears all EMA state (dark-channel EMA, brightness buffer, weight EMA). In live video, the EMA smooths estimates over a rolling window of ~10–20 frames. Cold-start likely **overstates saturation risk** for Bucket A (EMA would dampen overcorrection on bright inputs) and **understates the temporal consistency benefit** (live video adapts across frames; still-mode cannot). All results are labelled `run_mode=still_image_cold_start_mode` in `docs/tables/batch_nir_iqa.csv`.
+1. **Still-image cold-start mode** — `HybridNIREnhancer` constructed with `update_rate=1`, `reset()` called per image. This forces the heavy channel-estimation path on every image and clears all EMA state (dark-channel EMA, brightness buffer, weight EMA). In live video, the EMA smooths estimates over a rolling window of ~10–20 frames. Cold-start likely **overstates saturation risk** for Bucket A (EMA would dampen overcorrection on bright inputs) and **understates the temporal consistency benefit** (live video adapts across frames; still-mode cannot). All results are labelled `run_mode=still_image_cold_start_mode` in `docs/tables/iqa/batch_nir_iqa.csv`.
 
 2. **No ground-truth perceptual quality** — proxy metrics (log-RMS Laplacian contrast, saturation/crush fractions, histogram entropy) are free from BRISQUE's natural-image-statistics assumption (Risk R1) but are not perceptual quality scores. A human observer study was not conducted.
 

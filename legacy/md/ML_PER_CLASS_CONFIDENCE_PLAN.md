@@ -1,7 +1,7 @@
 # Plan: Phân tích ML theo từng lớp — chốt **một cặp ngưỡng toàn cục** (top-1 & top-2)
 
 **Trạng thái:** §7 đã chạy (retrain 2026-04, `ece_by_class` + `threshold_sweep.csv` + figures); `config.py` ghi chú dựa trên sweep; `ml_confidence=0.62` / `ml_secondary=0.20` (xem `models/production/env_classifier.json`).  
-**Giải thích tường tận (thesis, tiếng Việt):** [`../docs/tables/ML_GATE_RATIONALE.md`](../docs/tables/ML_GATE_RATIONALE.md) — ý nghĩa τ₁/τ₂ trong `compose_env_from_ml_top2`, isotonic, macro-F1 đêm, P90(p₂), `hint_rate_of_ml`, hạn chế.  
+**Giải thích tường tận (thesis, tiếng Việt):** [`../docs/tables/ml/ML_GATE_RATIONALE.md`](../../docs/tables/ml/ML_GATE_RATIONALE.md) — ý nghĩa τ₁/τ₂ trong `compose_env_from_ml_top2`, isotonic, macro-F1 đêm, P90(p₂), `hint_rate_of_ml`, hạn chế.  
 **Mục tiêu:** chạy công cụ (reliability, ECE, sweep, v.v.) trên **đủ 9 `ENV_CLASSES`** để tính toán / đọc độ tin cậy **theo từng lớp**; từ đó **chọn một cặp ngưỡng toàn cục** `ml_confidence_threshold` (top-1) và `ml_secondary_confidence_threshold` (top-2) theo công thức hoặc quy tắc tổng hợp (mô tả trong luận văn). **Runtime không cần** `Dict` per-class — chỉ hai scalar.
 
 **Quyết định thiết kế:** Ngưỡng dùng **mặc định toàn cục**; cùng ý nghĩa trên mọi tầng cấu hình (CONFIG, `RPI_THROUGHPUT_DEFAULTS` / `RPI_THROUGHPUT_MAX_DEFAULTS`, …) vì đó là vài so sánh float, **không tăng độ nặng pipeline**. Không cần map lồng → **không** phát sinh bài toán shallow vs **deep merge**; nếu RPi cần số khác, ghi đè **cùng hai key float** (merge `update` bình thường).
@@ -54,7 +54,7 @@ Hiện tại: đọc hai scalar từ `cfg` → `compose_env_from_ml_top2`. Chỉ
 |-------------|----------|
 | `src/smartbinocular/config.py` | Chủ yếu **cập nhật giá trị** hai key khi chốt số. |
 | `src/smartbinocular/main.py` | Thường **không đổi** cho story này. |
-| `../docs/tables/…`, `../docs/THESIS_IMPROVEMENT_PLAN.md`, `DEPLOY_ML_MODEL.md` (cùng thư mục `legacy/`) | Từ phân tích 9 lớp → công thức tổng hợp → **một** cặp T1, T2. |
+| `../../docs/tables/ml/…`, `THESIS_IMPROVEMENT_PLAN.md`, `DEPLOY_ML_MODEL.md` (cùng thư mục `legacy/md/`) | Từ phân tích 9 lớp → công thức tổng hợp → **một** cặp T1, T2. |
 | `models/train_classifier.py`, `tools/compose_reliability_figure.py` | Mở rộng reliability + ECE + composite 9 lớp (§7). |
 | (Tùy) sweep / notebook | Ứ viên theo lớp rồi **aggregate** (min/max/trung bình có trọng số — ghi rõ). |
 
@@ -77,7 +77,7 @@ Hiện tại: đọc hai scalar từ `cfg` → `compose_env_from_ml_top2`. Chỉ
 **Hiện trạng:** pipeline training chỉ xuất reliability diagram + ECE cho ba lớp đêm:
 
 - `models/train_classifier.py`: `plot_reliability_diagrams` lọc theo `_NIGHT_CLASS_NAMES = {night_clear, normal_night, nir_night}` — các cột OOF của lớp khác **không** được vẽ; metrics JSON lưu `ece_by_night_class`.
-- `tools/compose_reliability_figure.py`: ghép cố định **3 panel** từ `{stem}_reliability_<class>.png` → ví dụ `docs/figures/reliability_night_classes.png`.
+- `tools/compose_reliability_figure.py`: ghép cố định **3 panel** từ `{stem}_reliability_<class>.png` → ví dụ `docs/figures/ml/reliability/reliability_night_classes.png`.
 
 Để **kết luận ngưỡng top-1 / top-2 có căn cứ** cho cả `normal_day`, `fog`, `rain`, `glare`, `backlight`, `transition` (và thống nhất với ba lớp đêm), cần **cùng một loại đồ thị** (reliability + ECE per-class từ OOF đã calibration) cho **mọi lớp trong `ENV_CLASSES`**, khi dữ liệu cho phép.
 
@@ -87,18 +87,18 @@ Hiện tại: đọc hai scalar từ `cfg` → `compose_env_from_ml_top2`. Chỉ
 |----------|---------|
 | Phạm vi lớp | Lặp trên **`ENV_CLASSES`** (hoặc tham số CLI `--reliability-scope night\|all` với `all` = đủ 9 tên). |
 | Ngưỡng mẫu dương | Giữ tối thiểu (ví dụ ≥ 20 positives) để bin ổn định; lớp dưới ngưỡng → **skip plot + log cảnh báo** (hoặc plot với footnote “low n” trong luận văn). |
-| Đầu ra file | Quy ước `{stem}_reliability_{class_name}.png`; bản lưu cho compose: [`docs/figures/ml_reliability_sources`](../docs/figures/ml_reliability_sources). |
+| Đầu ra file | Quy ước `{stem}_reliability_{class_name}.png`; bản lưu cho compose: [`docs/figures/ml/reliability`](../../docs/figures/ml/reliability). |
 | Metrics JSON | Thêm hoặc đổi tên khóa **`ece_by_class`** (dict đủ các lớp đã tính được); có thể **giữ** `ece_by_night_class` tương thích ngược (subset 3 lớp) trong một thời gian. |
 
 ### 7.2. Mở rộng `tools/compose_reliability_figure.py`
 
 - Tham số `--classes`: danh sách mặc định = **9 lớp** theo thứ tự `ENV_CLASSES` (hoặc đọc từ `feature_schema` nếu refactor nhỏ).
 - Bố cục: **lưới** thay vì `1×3` — ví dụ **3×3** cho 9 panel; với số lớp ít hơn (thiếu PNG) → **bỏ qua ô** hoặc fail rõ ràng tùy flag `--strict`.
-- Đầu ra gợi ý: `docs/figures/reliability_all_env_classes.png` (giữ file 3-panel cũ cho slide chỉ tập trung đêm nếu cần).
+- Đầu ra gợi ý: `docs/figures/ml/reliability/reliability_all_env_classes.png` (giữ file 3-panel cũ cho slide chỉ tập trung đêm nếu cần).
 
 ### 7.3. Tài liệu & bảng số liệu
 
-- Mở rộng `docs/tables/ece_night_classes.md` thành bảng **tất cả lớp** (hoặc tạo `docs/tables/ece_all_env_classes.md`) — nguồn: `ece_by_class` trong JSON bundle sau khi train.
+- Mở rộng `docs/tables/ml/ece_night_classes.md` thành bảng **tất cả lớp** (hoặc dùng `docs/tables/ml/ece_all_env_classes.md`) — nguồn: `ece_by_class` trong JSON bundle sau khi train.
 - Cập nhật `THESIS_IMPROVEMENT_PLAN.md` / chương calibration: **9 đồ thị** (hoặc N lớp đủ mẫu) + quy tắc tổng hợp → **một cặp** `ml_confidence_threshold` / `ml_secondary_confidence_threshold` toàn cục.
 
 ### 7.4. Bổ sung tùy chọn (sau reliability one-vs-rest)
@@ -140,7 +140,7 @@ Hiện tại: đọc hai scalar từ `cfg` → `compose_env_from_ml_top2`. Chỉ
 
 ## 11. Liên quan
 
-- Reliability / ECE đêm: `docs/tables/ece_night_classes.md`, `docs/figures/reliability_night_classes.png`; sau mở rộng: bảng / figure **tất cả lớp** (§7).  
+- Reliability / ECE đêm: `docs/tables/ml/ece_night_classes.md`, `docs/figures/ml/reliability/reliability_night_classes.png`; sau mở rộng: bảng / figure **tất cả lớp** (§7).  
 - Compositor: `compose_env_from_ml_top2` trong `env_presets.py`.  
 - Taxonomy: `ENV_CLASSES` trong `feature_schema.py`.
 

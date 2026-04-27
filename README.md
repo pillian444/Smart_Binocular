@@ -5,11 +5,11 @@ Real-time NIR + thermal fusion pipeline for a Raspberry Pi–based smart binocul
 | Topic | Where |
 | --- | --- |
 | **Repository layout** | [docs/README.md](docs/README.md), [data/README.md](data/README.md), [src/README.md](src/README.md) |
-| **Thesis & evidence register** | [docs/PIPELINE_EVIDENCE_REGISTER.md](docs/PIPELINE_EVIDENCE_REGISTER.md) (traceability, measured stage timing); **RPi runbook:** [docs/RPi_RUNBOOK.md](docs/RPi_RUNBOOK.md); *(archive)* [legacy/RPi_FOLLOWUP_WORK.md](legacy/RPi_FOLLOWUP_WORK.md) |
-| **Thesis & pipeline roadmap** | [docs/THESIS_IMPROVEMENT_PLAN.md](docs/THESIS_IMPROVEMENT_PLAN.md) (Phase 3b RPi, post-3b), [weekly_report/week_3.md](weekly_report/week_3.md) |
+| **Thesis & evidence register** | [docs/PIPELINE_EVIDENCE_REGISTER.md](docs/PIPELINE_EVIDENCE_REGISTER.md) (traceability, measured stage timing); **RPi runbook:** [docs/RPi_RUNBOOK.md](docs/RPi_RUNBOOK.md); *(archive)* [legacy/md/RPi_FOLLOWUP_WORK.md](legacy/md/RPi_FOLLOWUP_WORK.md) |
+| **Thesis & pipeline roadmap** | [legacy/md/THESIS_IMPROVEMENT_PLAN.md](legacy/md/THESIS_IMPROVEMENT_PLAN.md) *(archive)*, [weekly_report/week_3.md](weekly_report/week_3.md); active scope: [docs/THESIS_SCOPE_LIMITATIONS.md](docs/THESIS_SCOPE_LIMITATIONS.md) |
 | **References (IEEE-style)** | [LINK.md](LINK.md) — includes cross-index for `docs/research_report_20260421_thesis_improvement.md` |
-| **Offline ML** (datasets → JSONL → train) | [tools/README.md](tools/README.md), [models/README.md](models/README.md), `docs/DATASET_LOCAL_STATUS.md`; **ngưỡng τ₁/τ₂ (ML gate):** [docs/tables/ML_GATE_RATIONALE.md](docs/tables/ML_GATE_RATIONALE.md); plan & constraint C1–C10 (archive): [`legacy/OFFLINE_ML_PLAN.md`](legacy/OFFLINE_ML_PLAN.md) |
-| **Deploy / reproducibility** | [legacy/DEPLOY_HARDENING.md](legacy/DEPLOY_HARDENING.md) (`uv sync --frozen`, model registry, **§8** S4 luma gate; archived checklist) |
+| **Offline ML** (datasets → JSONL → train) | [tools/README.md](tools/README.md), [models/README.md](models/README.md), `docs/DATASET_LOCAL_STATUS.md`; **ngưỡng τ₁/τ₂ (ML gate):** [docs/tables/ml/ML_GATE_RATIONALE.md](docs/tables/ml/ML_GATE_RATIONALE.md); plan & constraint C1–C10 (archive): [`legacy/md/OFFLINE_ML_PLAN.md`](legacy/md/OFFLINE_ML_PLAN.md) |
+| **Deploy / reproducibility** | [legacy/md/DEPLOY_HARDENING.md](legacy/md/DEPLOY_HARDENING.md) (`uv sync --frozen`, model registry, **§8** S4 luma gate; archived checklist) |
 | **Agent / constraint context** | `CLAUDE.md` (optional local file; listed in `.gitignore` — không bắt buộc có trên remote) |
 
 ## Hardware Requirements
@@ -35,9 +35,9 @@ pip install gpiozero smbus spidev
 python -m smartbinocular
 ```
 
-The active codebase is in `src/smartbinocular/`. The original monolith is archived at `legacy/fusion_live_optimized.py` — do not import it. Older ML/plan docs and research v1–v3 live under `legacy/` — see [`legacy/README.md`](legacy/README.md) (includes archived [`legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md`](legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md)).
+The active codebase is in `src/smartbinocular/`. The original monolith is archived at `legacy/py/fusion_live_optimized.py` — do not import it. Older ML/plan docs and research v1–v3 live under `legacy/md/` — see [`legacy/README.md`](legacy/README.md) (includes [`legacy/md/ML_PER_CLASS_CONFIDENCE_PLAN.md`](legacy/md/ML_PER_CLASS_CONFIDENCE_PLAN.md)).
 
-**Real-time budget (design vs measured):** The product targets low-latency fusion on RPi4; per-stage times depend on mode and build. **Measured** session summaries (when `fusion_captures/metrics/session_*.json` exist) are aggregated in [`docs/tables/stage_timing_summary.md`](docs/tables/stage_timing_summary.md) and interpreted in [`docs/PIPELINE_EVIDENCE_REGISTER.md`](docs/PIPELINE_EVIDENCE_REGISTER.md) §A.3 — do not treat a single “≤50 ms” line in this README as a guarantee without those artifacts.
+**Real-time budget (design vs measured):** The product targets low-latency fusion on RPi4; per-stage times depend on mode and build. **Measured** session summaries (when `fusion_captures/metrics/session_*.json` exist) are aggregated in [`docs/tables/timing/stage_timing_summary.md`](docs/tables/timing/stage_timing_summary.md) and interpreted in [`docs/PIPELINE_EVIDENCE_REGISTER.md`](docs/PIPELINE_EVIDENCE_REGISTER.md) §A.3 — do not treat a single “≤50 ms” line in this README as a guarantee without those artifacts.
 
 ## Offline ML (Mac/Linux, not on RPi frame loop)
 
@@ -141,7 +141,7 @@ The blend weight is `alpha * fusion_alpha_boost`, controllable via `+`/`-` keys.
 - **Schmitt trigger NIR brightness**: EMA-smoothed brightness with hysteresis prevents mode flickering
 - **D2 JerkGate**: Motion detection via frame difference on downscaled NIR; consecutive-frame requirement avoids single-frame false positives
 - **S3 Temporal glare blend**: IIR smoothing on glare-affected frames; reset on motion
-- **S4 Luminance cap**: Hard cap on LAB L channel to protect display brightness (configurable per ENV preset). Throughput-oriented builds may enable **`display_luma_cap_glare_gate`** so full BGR↔LAB cap is skipped when NIR/thermal glare flags are both clear — see [`legacy/DEPLOY_HARDENING.md`](legacy/DEPLOY_HARDENING.md) §8 for the product trade-off.
+- **S4 Luminance cap**: Hard cap on LAB L channel to protect display brightness (configurable per ENV preset). Throughput-oriented builds may enable **`display_luma_cap_glare_gate`** so full BGR↔LAB cap is skipped when NIR/thermal glare flags are both clear — see [`legacy/md/DEPLOY_HARDENING.md`](legacy/md/DEPLOY_HARDENING.md) §8 for the product trade-off.
 - **S6 Stream skew gate**: EMA-smoothed NIR/thermal timestamp skew with GOOD/DEGRADED/BAD states
 - **A1 Bearing HUD**: Pinhole model to compute azimuth/elevation offset for any clicked pixel
 - **ENV presets**: 14 named presets (night, fog, glare_heavy, backlight, etc.) applied with hysteresis

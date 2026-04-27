@@ -3,7 +3,7 @@
 **Source:** Main-agent handoff (mentor role: evidence-based code review + session `session_20260425-211623.json` + `src/`).  
 **Session reference:** 225 s field run, 1310 frames, 1070 fusion, mean FPS ~6.3.
 
-**Status:** Ghi chú nội bộ / **ý tưởng** — chưa duyệt, chưa thực thi thay thế bằng chứng chính thức; đối chiếu [`PIPELINE_EVIDENCE_REGISTER.md`](PIPELINE_EVIDENCE_REGISTER.md) khi trích số.
+**Status:** Ghi chú nội bộ / **ý tưởng** — chưa duyệt, chưa thực thi thay thế bằng chứng chính thức; đối chiếu [`PIPELINE_EVIDENCE_REGISTER.md`](../../docs/PIPELINE_EVIDENCE_REGISTER.md) khi trích số.
 
 This document is a **consolidated write-up** of that analysis (not a second opinion). Use it in the thesis as internal notes; cite original papers and re-run any measurements you rely on in defense.
 

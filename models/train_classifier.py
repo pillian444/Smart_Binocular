@@ -3,7 +3,7 @@
 
 ⚠️ BASELINE OUTPUT — Models saved to models/baseline/ are NOT production-ready.
    Deploy only after Phase 3C RPi validation (accuracy ≥ 0.75 on-device).
-   See legacy/OFFLINE_ML_PLAN.md Constraint [C6] and Section 7.3.
+   See legacy/md/OFFLINE_ML_PLAN.md Constraint [C6] and Section 7.3.
 
 Usage:
     # Train optical_only baseline (PRIMARY model)
@@ -777,7 +777,7 @@ def main() -> None:
         default="night",
         help=(
             "OOF per-class reliability diagrams: 'night' = three night classes only "
-            "(default); 'all' = all ENV_CLASSES. See legacy/ML_PER_CLASS_CONFIDENCE_PLAN.md (archived plan)."
+            "(default); 'all' = all ENV_CLASSES. See legacy/md/ML_PER_CLASS_CONFIDENCE_PLAN.md (archived plan)."
         ),
     )
     parser.add_argument(

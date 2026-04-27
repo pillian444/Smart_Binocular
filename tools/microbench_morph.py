@@ -3,7 +3,7 @@
 Usage:
     python tools/microbench_morph.py [--n N] [--ksize K] [--out PATH]
 
-Outputs a CSV row to stdout and optionally appends to docs/tables/morph_microbench.csv.
+Outputs a CSV row to stdout and optionally appends to docs/tables/timing/morph_microbench.csv.
 Result informs whether nir_pipeline.py should prefer OpenCV erode/dilate over
 scipy.ndimage minimum_filter/maximum_filter (the current primary path).
 """

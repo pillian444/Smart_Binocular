@@ -50,9 +50,9 @@ root/
     README.md               ← index of markdown docs in this folder
     research_report_*_optical_v4.md ← current ENV/optical policy reference
   legacy/
-    fusion_live_optimized.py  ← archived 3585-line monolith, DO NOT IMPORT
-    README.md                 ← archived plans + research v1–v3; what is stale vs worth reading
-    ML_HYBRID_SYSTEM_PLAN.md, OFFLINE_ML_PLAN.md, … ← moved from docs/
+    README.md    ← index; archived plans + research v1–v3; what is stale vs worth reading
+    md/          ← archived Markdown (moved from docs/ + root legacy): plans, thesis syntheses, ENV research drafts
+    py/          ← archived Python: fusion_live_optimized.py (monolith), final_fusion.py, … DO NOT IMPORT
 ```
 
 ## Pipeline Data Flow
@@ -133,7 +133,7 @@ ML_INFERENCE_ENABLED=1 ML_MODEL_PATH=models/production/env_classifier.joblib pyt
 - **`ml_inference.py`**: loads the RF from `ML_MODEL_PATH` (enable with `ML_INFERENCE_ENABLED`); inference runs on a **background thread** on an interval (`ML_INFERENCE_INTERVAL`, default every 15 frames). Bundle must match **`FEATURE_SET_OPTICAL_ONLY`** — **12** optical features (see `feature_schema.py`; feature #12 is `nir_blue_mean_ema`). `MLInferenceThread` applies `MLPosteriorEMA` (general α=0.55, asymmetric glare α) before posting `MLTop2` to `MLSharedResult`.
 - **`main.py`**: with `env_mode=auto_rule`, high-confidence ML predictions drive desired env class (`ml_confidence_threshold=0.62`). `compose_env_from_ml_top2` implements the illumination-primary + weather-hint-overlay policy (10-rule compositor; invariant: when night or `normal_day` is top-1, env_class stays with illumination). Rule-based `infer_env_tags_auto_rule` is fallback when ML confidence is below threshold or ML is disabled.
 
-## ML integration — extensions & research (see `legacy/ML_HYBRID_SYSTEM_PLAN.md`)
+## ML integration — extensions & research (see `legacy/md/ML_HYBRID_SYSTEM_PLAN.md`)
 
 Additional hook locations planned or partial — not a checklist of “missing wiring” for the baseline pipeline:
 
@@ -146,8 +146,8 @@ Additional hook locations planned or partial — not a checklist of “missing w
 ## Development Notes for Agents
 
 - All imports are absolute: `from smartbinocular.config import ...`
-- `legacy/ML_HYBRID_SYSTEM_PLAN.md` — historical Phase 1/2 checklist (Phase 2 complete, 183 tests green); treat as archive only
-- The `legacy/` folder is read-only archival (monolith + old plans) — never import pipeline code from it
+- `legacy/md/ML_HYBRID_SYSTEM_PLAN.md` — historical Phase 1/2 checklist (Phase 2 complete, 183 tests green); treat as archive only
+- The `legacy/` folder is read-only archival (`md/` + `py/` + index README) — never import pipeline code from it
 - Target: ≤50 ms/frame total; profile before optimizing
 
 ## ML Thread Concurrency Model
@@ -207,7 +207,7 @@ rsync -avz models/production/env_classifier.joblib pi@raspberrypi.local:~/smartB
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **smartBinocular** (1874 symbols, 3922 relationships, 71 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **smartBinocular** (2289 symbols, 4527 relationships, 85 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
 

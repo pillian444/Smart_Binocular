@@ -19,13 +19,13 @@ Usage:
     python tools/batch_nir_enhancer.py \\
         --manifest data/eval/nir_val/manifest.csv \\
         --bucket A \\
-        --out docs/tables/batch_nir_iqa.csv
+        --out docs/tables/iqa/batch_nir_iqa.csv
 
     # Run all MVP buckets at once:
     python tools/batch_nir_enhancer.py \\
         --manifest data/eval/nir_val/manifest.csv \\
         --bucket A B D \\
-        --out docs/tables/batch_nir_iqa.csv
+        --out docs/tables/iqa/batch_nir_iqa.csv
 
 Manifest CSV format (required columns): path, env_class
 Optional columns: label (alias for env_class), split

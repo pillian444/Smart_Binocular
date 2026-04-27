@@ -36,7 +36,7 @@ This report answers: *Where is the SmartBinocular project scientifically weakest
 
 The analysis is grounded in the literal implementation. Every recommendation names the file and function it applies to. Vague suggestions ("improve the pipeline") are avoided.
 
-Primary source of truth: the 16 Python source files in `src/smartbinocular/`, the test suite in `tests/`, the training data in `data/training/`, and production model metrics in `models/production/env_classifier.json` (ECE/sweeps summarized in `docs/tables/` and `docs/PIPELINE_EVIDENCE_REGISTER.md`). *This report’s § Finding 1 numbers refer to an earlier 11-feature baseline; the current 12-feature bundle supersedes them for thesis claims.*
+Primary source of truth: the 16 Python source files in `src/smartbinocular/`, the test suite in `tests/`, the training data in `data/training/`, and production model metrics in `models/production/env_classifier.json` (ECE/sweeps summarized in `docs/tables/ml/`, `docs/tables/iqa/`, `docs/tables/timing/`, and `docs/PIPELINE_EVIDENCE_REGISTER.md`). *This report’s § Finding 1 numbers refer to an earlier 11-feature baseline; the current 12-feature bundle supersedes them for thesis claims.*
 
 ### Methodology
 
@@ -61,7 +61,7 @@ Primary source of truth: the 16 Python source files in `src/smartbinocular/`, th
 
 ### Finding 1: The Machine Learning Classifier Has a Measurable Overfitting Problem and Unvalidated Confidence Thresholds
 
-**Location:** *(historical)* `rf_from_logs_baseline` metrics — **current:** `models/production/env_classifier.json`, `models/train_classifier.py`, `src/smartbinocular/config.py` (`ml_confidence_threshold=0.62`); calibration + gates in `docs/tables/ML_GATE_RATIONALE.md`.
+**Location:** *(historical)* `rf_from_logs_baseline` metrics — **current:** `models/production/env_classifier.json`, `models/train_classifier.py`, `src/smartbinocular/config.py` (`ml_confidence_threshold=0.62`); calibration + gates in `docs/tables/ml/ML_GATE_RATIONALE.md`.
 
 #### The Gap
 

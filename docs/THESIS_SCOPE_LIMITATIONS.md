@@ -25,7 +25,7 @@ This thesis makes three measurable claims:
 | ≤50 ms steady-state frame latency on RPi4B | One session result; throttle and thermal conditions vary | Session `stage_timing_ms` (pending Phase 2) |
 | BRISQUE as a primary IQA metric | BRISQUE assumes natural-image statistics; NIR night imagery violates this (Risk R1) | Proxy metrics only: log-RMS, pct\_saturated, hist\_entropy |
 | Still-image offline metrics replicate live EMA behavior | `HybridNIREnhancer` EMA state resets per image in batch mode; temporal smoothing is absent | Labelled `still_image_cold_start_mode` in all CSVs |
-| 9-feature model generalizes across all deployment contexts | Ablation tested on same-distribution test split; no domain-shift evaluation | `docs/tables/ablation_9_vs_12.md` |
+| 9-feature model generalizes across all deployment contexts | Ablation tested on same-distribution test split; no domain-shift evaluation | `docs/tables/ml/ablation_9_vs_12.md` |
 | Fusion alpha=0 is a valid NIR-only baseline | `fusion_alpha=0` still runs fusion-path arithmetic (`fuse_blend_math`, `fuse_warp_perspective`); thermal stage cost and `fusion_alpha_boost` presets remain active | Use `mode="nir"` for clean baseline |
 | E1 is a validated anomaly detector | No ground-truth labels available without manual annotation | Indicator only |
 
@@ -37,11 +37,11 @@ Evidence is presented in three levels of reproducibility. Claims depending on RP
 
 | Claim | Stage | Evidence artifact | Status |
 |-------|-------|------------------|--------|
-| Q2 — Bucket B outperforms A on fog IQA | 1 (offline, dev) | `docs/tables/batch_nir_iqa.csv`, `docs/figures/iqa_ab_appendix.md` | **DONE** |
+| Q2 — Bucket B outperforms A on fog IQA | 1 (offline, dev) | `docs/tables/iqa/batch_nir_iqa.csv`, `docs/figures/iqa/iqa_ab_appendix.md` | **DONE** |
 | Q2 — Bucket D unsuitable for night classes | 1 (offline, dev) | Same; pct\_crush\_after >0.34 on night\_clear, normal\_night | **DONE** |
-| Q2 — CLAHE clip=0.5 is proxy-optimal for Bucket B night classes | 1 (offline, dev) | `docs/tables/clahe_clip_sweep_summary.md` | **DONE** |
-| ML — 9-feat model ≥ 12-feat model on calibration and macro F1 | 1 (offline, dev) | `docs/tables/ablation_9_vs_12.md` | **DONE** |
-| Q1 — Pipeline meets ≤50 ms/frame budget | 3 (RPi field session) | `docs/tables/stage_timing_summary.csv` | **PENDING Phase 2** |
+| Q2 — CLAHE clip=0.5 is proxy-optimal for Bucket B night classes | 1 (offline, dev) | `docs/tables/iqa/clahe_clip_sweep_summary.md` | **DONE** |
+| ML — 9-feat model ≥ 12-feat model on calibration and macro F1 | 1 (offline, dev) | `docs/tables/ml/ablation_9_vs_12.md` | **DONE** |
+| Q1 — Pipeline meets ≤50 ms/frame budget | 3 (RPi field session) | `docs/tables/timing/stage_timing_summary.csv` | **PENDING Phase 2** |
 | Phase 1 optimizations (warp scale, colormap order) reduce timing | 3 (RPi field session) | Phase 2 before/after `stage_timing_ms` delta table | **PENDING Phase 2** |
 | Q1 — Fusion vs NIR-only A/B timing + IQA | 3 (RPi field session) | Phase 5 driver script output | **DEFERRED** |
 | Q3 — E1 precision/recall vs labeled anomalies | Manual labels | 50-frame annotation | **DEFERRED** |
@@ -85,7 +85,7 @@ When the Raspberry Pi 4B is available:
 2. **rsync model:** `rsync -avz models/production/env_classifier.joblib pi@raspberrypi.local:~/smartBinocular/models/production/`
 3. **Run ≥5 min session:** `ML_INFERENCE_ENABLED=1 ML_MODEL_PATH=models/production/env_classifier.joblib python -m smartbinocular` — verify `throttle_snapshot` and `pipeline_config_sha256` appear in output JSON
 4. **Pull session back:** `rsync -avz pi@raspberrypi.local:~/smartBinocular/fusion_captures/metrics/ fusion_captures/metrics/`
-5. **Update timing table:** `python tools/measure_stage_timing.py` → compare `docs/tables/stage_timing_summary.csv` against baseline session `session_20260425-211623.json`; produce `docs/tables/phase2_before_after.md`
+5. **Update timing table:** `python tools/measure_stage_timing.py` → compare `docs/tables/timing/stage_timing_summary.csv` against baseline session `session_20260425-211623.json`; produce `docs/tables/timing/phase2_before_after.md` (optional)
 
 **Files to rsync back from Pi:**
 - `fusion_captures/metrics/session_*.json` (the new post-optimization session)

@@ -12,7 +12,7 @@ or `tools/regen_evidence_register.py` exists in this release.
 | Tag | Meaning |
 |-----|---------|
 | **CIT** | IEEE citation in `LINK.md` §II (index number given) |
-| **SWEEP** | Measured sweep CSV in `docs/tables/` |
+| **SWEEP** | Measured sweep CSV in `docs/tables/timing/`, `docs/tables/iqa/`, or `docs/tables/ml/` (see [`tables/README.md`](tables/README.md)) |
 | **SIDECAR** | Training metric in `models/production/env_classifier.json` |
 | **TEST** | Pinned / asserted by a test file (test ID or function name given) |
 | **DOC** | Argued in a research report or rationale doc in `docs/` |
@@ -65,6 +65,68 @@ or `tools/regen_evidence_register.py` exists in this release.
   - [D.11 Capture timing](#d11-capture-timing)
   - [D.12 ML model meta](#d12-ml-model-meta)
   - [D.X Proposed minimal experiments (UNVERIFIED rows)](#dx-proposed-minimal-experiments-unverified-rows)
+- [Thesis open questions (frozen scope)](#thesis-open-questions-frozen-scope)
+
+---
+
+## Thesis open questions (frozen scope)
+
+**Version:** 1.0 — 2026-04-27 (merged from archived `docs/THESIS_OPEN_QUESTIONS.md`)
+
+These three questions define measurable thesis claims. Do not add questions after Phase 1 begins without updating this register and re-aligning the evaluation protocol.
+
+**Source context:** [`legacy/md/THESIS_MENTOR_REVIEW_SYNTHESIS.md`](../legacy/md/THESIS_MENTOR_REVIEW_SYNTHESIS.md) §A (executive summary gaps).
+
+### Q1 — Does fused display improve a defined task over NIR-only?
+
+**Claim under investigation:** The NIR + thermal fusion composite (`mode = "fusion"`) produces better task performance than NIR-alone (`mode = "nir"`) on a specified detection or recognition task.
+
+**Why it matters:** `fusion_alpha = 0` is **not** a valid NIR-only baseline — fusion arithmetic still runs and `fusion_alpha_boost` presets can shift the alpha at runtime. The correct ablation arm is `--mode nir` (`main.py:1283–1315`), which bypasses the entire fusion composite block.
+
+**Measurement protocol (Phase 5.1):**
+
+- Pick one defined task on held-out scenes (e.g. E1 anomaly detections per minute, or a 50-frame hand-labeled detection set).
+- Run the same recorded sequence twice: `--mode fusion` and `--mode nir`, with the same `pipeline_config_sha256` to ensure identical configuration.
+- Report per-task metric + `stage_timing_ms` deltas.
+
+**Defensible null result:** “Fusion adds thermal overlay at a latency cost of X ms with no measurable detection improvement on the test set” is a valid thesis contribution, provided the test protocol is defined and the measurement is honest.
+
+### Q2 — Does A–F bucket dispatch improve quality over a fixed single path?
+
+**Claim under investigation:** ENV-class-driven optical bucket selection (A–F dispatch via `OPTICAL_BUCKET_DISPATCH`) produces better NIR image quality or pipeline efficiency than routing all frames through a single fixed bucket (e.g. Bucket A for all ENV classes).
+
+**Measurement protocol (Phase 5.2):**
+
+- Add `BUCKET_OVERRIDE` env var honored at `nir_pipeline.py:resolve_optical_bucket` (or equivalent config key in `RPI_THROUGHPUT_MAX_DEFAULTS`).
+- Lock all frames to Bucket A; re-run the same recording.
+- Compare: offline IQA metrics from `tools/batch_nir_enhancer.py` (stratified by ENV class) + ML confidence stability + `nir_bucket` stage timing mean and σ.
+
+**Non-claim:** This does not claim optimal bucket parameters per ENV class — only that dispatch outperforms or matches a fixed Bucket A path on the current thresholds.
+
+### Q3 — Is E1 a validated detector, or an anomaly indicator?
+
+**Claim under investigation:** The MAD-based thermal anomaly detector (`ThermalMADAnomalyDetector`) produces E1 alerts with measurable precision/recall on a ground-truth labeled set.
+
+**Decision gate (Phase 5.3):**
+
+- If ≥50 labeled frames of `fusion_captures/` are hand-annotated: compute precision/recall vs MAD detector output → defensible detection claim.
+- If labeling is not feasible before defense: demote E1 to “anomaly indicator, not validated detector” in the thesis.
+
+**Minimum defensible framing (fallback):** “E1 outputs a thermal anomaly score; the MAD 0.6745 constant and z-threshold 3.5 are from [67] Leys 2013; no precision/recall evaluation was performed on this dataset.”
+
+### What this thesis does NOT claim
+
+*(Pre-registered non-claims — see also [`docs/eval/manifest_schema.md`](eval/manifest_schema.md))*
+
+1. **≤50 ms/frame steady-state.** Measured `fusion_composite` p50 ≈ 72 ms (Mac host) and mean ~6.3 FPS (RPi4, `session_20260425-211623.json`). The thesis frames this as “optimization target not yet met” and presents Phase 2 post-optimization measurements.
+
+2. **Optimal CLAHE clip per bucket.** Bucket B sweep (Phase 3.5) gives evidence for the range [0.5, 8.0]; it does not claim the chosen value minimizes a ground-truth perceptual metric.
+
+3. **Multi-scale fusion parity.** The pipeline uses `addWeighted` scalar blend — a known simplification of [65] Raskar pyramid fusion (explicitly documented in §C.3 of this register).
+
+4. **BRISQUE as a primary IQA metric.** BRISQUE assumes natural image statistics; NIR night imagery violates those assumptions (Risk R1 in [`legacy/md/OFFLINE_IQA_EVALUATION_AGENT_SYNTHESIS.md`](../legacy/md/OFFLINE_IQA_EVALUATION_AGENT_SYNTHESIS.md)). BRISQUE is logged as an exploratory column only.
+
+5. **HybridNIREnhancer quality on still images equals in-pipeline behavior.** The batch tool uses `update_rate=1` and `reset()` per image — a “still_image_cold_start_mode” that does not replicate temporal EMA state from live video.
 
 ---
 
@@ -134,7 +196,7 @@ protected by a `threading.Lock`. The main loop reads the last-posted `MLTop2` wi
 ### A.3 Frame budget
 
 **Status: PARTIAL — session data available from Mac host; RPi4 cross-session statistics
-generated by `tools/measure_stage_timing.py` → `docs/tables/stage_timing_summary.csv`.**
+generated by `tools/measure_stage_timing.py` → `docs/tables/timing/stage_timing_summary.csv`.**
 
 14 session manifests were processed from `fusion_captures/metrics/session_*.json`.
 The table below shows cross-session mean/p50/p95/p99 (each data point is one session's
@@ -144,7 +206,7 @@ each stage.
 > **Important:** these figures come from the Mac development host, not a deployed RPi4.
 > Wall-clock latency on RPi4 Cortex-A72 (no NEON JIT warm-up, thermal throttling) will
 > differ. Full RPi4 per-frame profiling remains a TODO in
-> `docs/THESIS_IMPROVEMENT_PLAN.md` §Phase 3b.
+> `legacy/md/THESIS_IMPROVEMENT_PLAN.md` §Phase 3b.
 
 | Stage | n_sessions | mean_ms | p50_ms | p95_ms | p99_ms | Evidence |
 |-------|-----------|---------|--------|--------|--------|----------|
@@ -168,7 +230,7 @@ HybridNIREnhancer at 320×240 is the dominant cost in night-class sessions.
 > should be updated to note the measured `fusion_composite` p50 of ~72 ms and that the
 > 50 ms target is not consistently met. This is an honest thesis contribution.
 
-See also: `docs/THESIS_IMPROVEMENT_PLAN.md` §Phase 3b for the optimization roadmap.
+See also: `legacy/md/THESIS_IMPROVEMENT_PLAN.md` §Phase 3b for the optimization roadmap.
 
 ---
 
@@ -259,9 +321,9 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 | Sub-block | File:symbol | Role | Primary citation | Test |
 |-----------|-------------|------|-----------------|------|
 | LAB grade + L-cap | `display_pipeline.py:display_grade_and_cap_bgr` | Single BGR↔LAB roundtrip; brightness/contrast/saturation micro-adjustments; L clamped to `l_max` | Engineering decision | no test |
-| Glare L-cap | `config.py:TIER_S_DISPLAY_L_MAX_WHEN_GLARE` | L-cap=208 when glare detected; tighter than default 240 | DOC `../legacy/DEPLOY_HARDENING.md` §8 | no test |
+| Glare L-cap | `config.py:TIER_S_DISPLAY_L_MAX_WHEN_GLARE` | L-cap=208 when glare detected; tighter than default 240 | DOC `../legacy/md/DEPLOY_HARDENING.md` §8 | no test |
 | Temporal glare IIR | `display_pipeline.py:DisplayTemporalGlareBlend` | IIR blend prev-frame when glare active; prev_weight=0.42 | Engineering decision | no test |
-| Glare gate skip | `config.py:RPI_THROUGHPUT_MAX_DEFAULTS["display_luma_cap_glare_gate"]` | Skip LAB roundtrip ~63% dark-night frames (RPi throughput max) | DOC `../legacy/DEPLOY_HARDENING.md` §8 | no test |
+| Glare gate skip | `config.py:RPI_THROUGHPUT_MAX_DEFAULTS["display_luma_cap_glare_gate"]` | Skip LAB roundtrip ~63% dark-night frames (RPi throughput max) | DOC `../legacy/md/DEPLOY_HARDENING.md` §8 | no test |
 
 ### B.10 HUD
 
@@ -420,8 +482,8 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 
 | Name | Value | File:symbol | Evidence type | Evidence pointer |
 |------|-------|------------|---------------|-----------------|
-| Primary confidence threshold τ₁ | 0.62 | `config.py:CONFIG["ml_confidence_threshold"]` | SWEEP + SIDECAR | `docs/tables/threshold_sweep.csv` row τ=0.62; `models/production/env_classifier.json:ml_gate_reference.top1_tau_0.62`; `docs/tables/ML_GATE_RATIONALE.md` |
-| Secondary confidence threshold τ₂ | 0.20 | `config.py:CONFIG["ml_secondary_confidence_threshold"]` | SWEEP + SIDECAR | `docs/tables/secondary_threshold_sweep.csv` row secondary_tau=0.2; `models/production/env_classifier.json:ml_gate_reference.top2_tau_0.20`; `docs/tables/ML_GATE_RATIONALE.md` |
+| Primary confidence threshold τ₁ | 0.62 | `config.py:CONFIG["ml_confidence_threshold"]` | SWEEP + SIDECAR | `docs/tables/ml/threshold_sweep.csv` row τ=0.62; `models/production/env_classifier.json:ml_gate_reference.top1_tau_0.62`; `docs/tables/ml/ML_GATE_RATIONALE.md` |
+| Secondary confidence threshold τ₂ | 0.20 | `config.py:CONFIG["ml_secondary_confidence_threshold"]` | SWEEP + SIDECAR | `docs/tables/ml/secondary_threshold_sweep.csv` row secondary_tau=0.2; `models/production/env_classifier.json:ml_gate_reference.top2_tau_0.20`; `docs/tables/ml/ML_GATE_RATIONALE.md` |
 | Alternative τ₁ (higher F1, more abstention) | 0.65 | Sidecar field only | SIDECAR | `models/production/env_classifier.json:ml_gate_reference.top1_tau_0.65_alternative` — macro_f1_night=0.9866, abstention_rate=0.1491 |
 | Glare asymmetric EMA alpha (up) | 0.85 | `config.py:CONFIG["ml_posterior_ema_asym"]` key "glare"[0] | UNVERIFIED | No sweep. See §D.X #1 |
 | Glare asymmetric EMA alpha (down) | 0.45 | `config.py:CONFIG["ml_posterior_ema_asym"]` key "glare"[1] | UNVERIFIED | No sweep. See §D.X #1 |
@@ -445,7 +507,7 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 | Glare EMA up-alpha | 0.85 | `config.py:CONFIG["ml_posterior_ema_asym"]["glare"][0]` | UNVERIFIED | Hand-tuned. See §D.X #1 |
 | Glare EMA down-alpha | 0.45 | `config.py:CONFIG["ml_posterior_ema_asym"]["glare"][1]` | UNVERIFIED | Hand-tuned. See §D.X #1 |
 | NIR nir_b_ema alpha (Bucket B brightness EMA) | 1.0 (no EMA; instantaneous) | `nir_pipeline.py:nir_nir_night_clahe` | DOC | `CLAHE_CLIP_SCALE` param passed from preset `nir_enhancer_clahe_clip_scale=1.2` for nir_night |
-| 3DNR EMA alpha (ThermalTemporalFilter) | 0.65 | `thermal_pipeline.py:ThermalTemporalFilter.__init__` param `alpha` | UNVERIFIED | Originated from `legacy/final_fusion.py`; no sweep. See §D.X #4 |
+| 3DNR EMA alpha (ThermalTemporalFilter) | 0.65 | `thermal_pipeline.py:ThermalTemporalFilter.__init__` param `alpha` | UNVERIFIED | Originated from `legacy/py/final_fusion.py`; no sweep. See §D.X #4 |
 | Glare temporal IIR prev_weight (DisplayTemporalGlareBlend) | 0.42 | `display_pipeline.py:DisplayTemporalGlareBlend.__init__` param `prev_weight` (= `config.py:TIER_S_GLARE_TEMPORAL_PREV_WEIGHT`) | UNVERIFIED | Hand-tuned. See §D.X #2 |
 | OneEuroFilter1D min_cutoff | 1.15 | `motion.py:DisplayShakeReducerLite.__init__` param `one_euro_min_cutoff` | UNVERIFIED | Hand-tuned. See §D.X #3 |
 | OneEuroFilter1D beta | 0.018 | `motion.py:DisplayShakeReducerLite.__init__` param `one_euro_beta` | UNVERIFIED | Hand-tuned. See §D.X #3 |
@@ -475,14 +537,14 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 
 | Name | Value | File:symbol | Evidence type | Evidence pointer |
 |------|-------|------------|---------------|-----------------|
-| Default L-cap | 240 | `config.py:TIER_S_DISPLAY_L_MAX` | DOC | `../legacy/DEPLOY_HARDENING.md` §8 |
-| Glare L-cap | 208 | `config.py:TIER_S_DISPLAY_L_MAX_WHEN_GLARE` | DOC | `../legacy/DEPLOY_HARDENING.md` §8 |
+| Default L-cap | 240 | `config.py:TIER_S_DISPLAY_L_MAX` | DOC | `../legacy/md/DEPLOY_HARDENING.md` §8 |
+| Glare L-cap | 208 | `config.py:TIER_S_DISPLAY_L_MAX_WHEN_GLARE` | DOC | `../legacy/md/DEPLOY_HARDENING.md` §8 |
 | Glare temporal IIR prev_weight | 0.42 | `config.py:TIER_S_GLARE_TEMPORAL_PREV_WEIGHT` | UNVERIFIED | Hand-tuned. Same as `display_pipeline.py:DisplayTemporalGlareBlend` default |
 | night_clear preset display_l_max | 236 | `env_presets.py:build_env_presets` key "night_clear" | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
 | normal_night preset display_l_max | 238 | `env_presets.py:build_env_presets` key "normal_night" | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
 | glare preset display_l_max | 232 | `env_presets.py:build_env_presets` key "glare" | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
 | normal_day preset display_l_max | 242 | `env_presets.py:build_env_presets` key "normal_day" | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
-| Glare gate (skip LAB roundtrip) | True (RPi max) | `config.py:RPI_THROUGHPUT_MAX_DEFAULTS["display_luma_cap_glare_gate"]` | DOC | `../legacy/DEPLOY_HARDENING.md` §8 |
+| Glare gate (skip LAB roundtrip) | True (RPi max) | `config.py:RPI_THROUGHPUT_MAX_DEFAULTS["display_luma_cap_glare_gate"]` | DOC | `../legacy/md/DEPLOY_HARDENING.md` §8 |
 
 ---
 
@@ -565,7 +627,7 @@ No CLAHE; passthrough alpha blend during ENV transitions. No clip parameters.
 | Measurement noise R | 4.0 | `thermal_pipeline.py:KalmanThermalBackground.__init__` param `measurement_noise` | UNVERIFIED | Approximates MI48 sensor noise (±2°C → variance ≈ 4°C²); no sweep. See §D.X #4 |
 | Initial covariance P₀ | 100.0 | `thermal_pipeline.py:KalmanThermalBackground.__init__` param `init_uncertainty` | UNVERIFIED | Large initial uncertainty → fast convergence in first frames. No sweep. See §D.X #4 |
 | Warmup frames | 1 | `thermal_pipeline.py:KalmanThermalBackground.__init__` param `warmup_frames` | UNVERIFIED | Minimum frames before background considered stable. Hand-tuned |
-| 3DNR EMA alpha | 0.65 | `thermal_pipeline.py:ThermalTemporalFilter.__init__` param `alpha` | UNVERIFIED | Originates from `legacy/final_fusion.py`; no sweep. See §D.X #4 |
+| 3DNR EMA alpha | 0.65 | `thermal_pipeline.py:ThermalTemporalFilter.__init__` param `alpha` | UNVERIFIED | Originates from `legacy/py/final_fusion.py`; no sweep. See §D.X #4 |
 | Night preset 3DNR alpha override | 0.72 | `env_presets.py:build_env_presets` key "night_clear" `thermal_3dnr_alpha` | UNVERIFIED | Higher smoothing for night. Hand-tuned |
 | nir_night preset 3DNR alpha override | 0.70 | `env_presets.py:build_env_presets` key "nir_night" `thermal_3dnr_alpha` | UNVERIFIED | Hand-tuned |
 | fog preset 3DNR alpha override | 0.58 | `env_presets.py:build_env_presets` key "fog" `thermal_3dnr_alpha` | UNVERIFIED | Lower smoothing for fog (quicker BG update). Hand-tuned |
@@ -685,7 +747,7 @@ session log while preserving sub-2-second response to genuine ENV changes.
 
 Proposed script: `tools/ema_alpha_sweep.py` (not yet written).
 Inputs: a committed session JSONL from RPi4 with `env_class` and `ml_top1_proba` fields.
-Output: `docs/tables/ema_alpha_sweep.csv` — one row per (α, session, transitions_per_min,
+Output: `docs/tables/ml/ema_alpha_sweep.csv` — one row per (α, session, transitions_per_min,
 median_response_frames).
 
 **#2 — Temporal glare IIR weight sweep (D.2 glare temporal prev_weight = 0.42)**
@@ -703,7 +765,7 @@ a captured motion sequence.
 
 Proposed script: `tools/sweep_jerkgate.py` (not yet written).
 Inputs: committed motion-test session JSONL.
-Output: `docs/tables/jerkgate_sweep.csv` — precision/recall vs threshold.
+Output: `docs/tables/timing/jerkgate_sweep.csv` — precision/recall vs threshold.
 
 **#4 — Thermal Kalman Q/R sweep (D.7)**
 
@@ -711,7 +773,7 @@ Goal: characterise RMS background residual in foreground-free thermal regions as
 function of Q ∈ {0.1, 0.3, 0.5, 1.0, 2.0} × R ∈ {2.0, 4.0, 8.0}.
 
 Script: `tools/sweep_kalman_qr.py` (implemented; requires thermal sequence under `data/`).
-Output: `docs/tables/kalman_qr_sweep.csv`.
+Output: `docs/tables/timing/kalman_qr_sweep.csv`.
 Current status: stub exits non-zero if no thermal sequence is staged.
 
 **#5 — Bucket B CLAHE clip proxy sweep (D.5 Bucket B)**
@@ -720,7 +782,7 @@ Goal: quantify `log_rms_contrast`, `pct_saturated`, `pct_crushed` across clip �
 2.0, 3.0, 4.0, 6.0, 8.0} on representative nir_night frames.
 
 Script: `tools/sweep_clahe_clip.py` (implemented; requires committed NIR sample frames).
-Output: `docs/tables/clahe_clip_sweep.csv`.
+Output: `docs/tables/iqa/clahe_clip_sweep.csv`.
 Current status: exits non-zero if no frames are staged under `data/training/`.
 
 **#6 — Stage timing on RPi4 (Part A §A.3) — Phase 2 target**
@@ -729,7 +791,7 @@ Procedure: deploy optimized build (Phase 1 complete), run `python -m smartbinocu
 ```bash
 python tools/measure_stage_timing.py
 ```
-Output: `docs/tables/stage_timing_summary.csv` and `docs/tables/stage_timing_summary.md`.
+Output: `docs/tables/timing/stage_timing_summary.csv` and `docs/tables/timing/stage_timing_summary.md`.
 This is the only path to replace the **UNVERIFIED** budget claim in Part A §A.3 and in `README.md`.
 
 **Acceptance:** Report mean ± σ deltas vs baseline session `session_20260425-211623.json`. A null or

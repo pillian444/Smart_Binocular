@@ -33,7 +33,7 @@ traceability.
 - **Script:** `tools/sweep_clahe_clip.py`
 - **Input:** `data/eval/nir_val/` (val image set, NOT `from_logs_test.jsonl`)
 - **Clip values:** `{0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0}`
-- **Output:** `docs/tables/clahe_clip_sweep.csv`
+- **Output:** `docs/tables/iqa/clahe_clip_sweep.csv`
 - **Primary metric:** `log_rms_contrast` — log of RMS local contrast (higher = more texture)
 - **Secondary metrics:** `pct_saturated_new` (fraction of pixels > 250/255), `pct_crushed_new`
   (fraction < 5/255)
@@ -49,7 +49,7 @@ clip minimizing `pct_saturated_new`. Do not select by `log_rms_contrast` alone.
 - **MVP buckets:** A (`HybridNIREnhancer`), B (`nir_nir_night_clahe`), D (`nir_dehaze_lite`)
 - **Excluded buckets:** C (day-class, not core thesis), E (requires frame sequence — excluded from
   stills), F (passthrough, trivially unchanged)
-- **Output:** `docs/tables/batch_nir_iqa.csv` — stratified by `env_class`
+- **Output:** `docs/tables/iqa/batch_nir_iqa.csv` — stratified by `env_class`
 - **Metrics per row:** `log_rms_contrast`, `pct_saturated_new`, `pct_crushed_new`, `hist_entropy`,
   `local_contrast_std`
 
@@ -88,7 +88,7 @@ path at `frame_count % update_rate == 0`. For still-image batch processing, the 
 
 ## What this thesis does NOT claim (pre-registered)
 
-*(Mirror of `docs/THESIS_OPEN_QUESTIONS.md` §Non-claims — included here for evaluator reference)*
+*(Aligned with [`docs/PIPELINE_EVIDENCE_REGISTER.md`](../PIPELINE_EVIDENCE_REGISTER.md) § “What this thesis does NOT claim” — included here for evaluator reference.)*
 
 1. The NIR enhancement parameters are globally optimal — they are hand-tuned starting points
    with a CLAHE sweep providing evidence for the Bucket B clip range.

@@ -13,7 +13,7 @@ Inputs:
     (N, 62, 80). Searched under --seq-dir (default: data/thermal_sequences/).
 
 Outputs:
-    docs/tables/kalman_qr_sweep.csv — one row per (Q, R, warmup):
+    docs/tables/timing/kalman_qr_sweep.csv — one row per (Q, R, warmup):
         q, r, warmup, mean_bg_residual_rms, median_bg_residual, std_bg_residual
     Background residual is measured only on foreground-free regions (pixels
     where the soft-fg-mask < 0.15 for ≥90% of frames after warmup).
@@ -42,7 +42,7 @@ def _parse_args():
     p.add_argument("--seq-dir", default=None,
                    help="Directory containing .npy thermal frames or a stacked .npy")
     p.add_argument("--out-dir", default=None,
-                   help="Output directory (default: docs/tables/)")
+                   help="Output directory (default: docs/tables/timing/)")
     p.add_argument("--q-values", default="0.1,0.3,0.5,1.0,2.0",
                    help="Comma-separated process-noise Q values")
     p.add_argument("--r-values", default="2.0,4.0,8.0",
@@ -101,7 +101,7 @@ def main():
     repo = pathlib.Path(__file__).parent.parent
 
     seq_dir = pathlib.Path(args.seq_dir) if args.seq_dir else repo / "data/thermal_sequences"
-    out_dir = pathlib.Path(args.out_dir) if args.out_dir else repo / "docs/tables"
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else repo / "docs/tables/timing"
     q_vals = [float(v.strip()) for v in args.q_values.split(",")]
     r_vals = [float(v.strip()) for v in args.r_values.split(",")]
 

@@ -9,7 +9,7 @@
 #
 # RULE: Only datasets WITHOUT original ENV labels use weak_heuristic.
 # Datasets with original labels (image2weather, weather_time, mwd, weather11)
-# use label_source = "dataset_original" (Constraint C9 from legacy/OFFLINE_ML_PLAN.md).
+# use label_source = "dataset_original" (Constraint C9 from legacy/md/OFFLINE_ML_PLAN.md).
 
 # ── Image2Weather ─────────────────────────────────────────────────────────────
 # Layout: data/weather/image2weather/{ClassName}/*.jpg

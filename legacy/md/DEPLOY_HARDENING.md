@@ -1,6 +1,6 @@
 # Deployment Hardening & Reproducibility Notes
 
-*Archived 2026-04+ — still valid as reference; active runbook: [`../docs/RPi_RUNBOOK.md`](../docs/RPi_RUNBOOK.md).*
+*Archived 2026-04+ — still valid as reference; active runbook: [`../docs/RPi_RUNBOOK.md`](../../docs/RPi_RUNBOOK.md).*
 
 Scope: software-side controls only. Hardware items (LUKS, Zymkey, mTLS, fail2ban, UFW, AIDE) are operational concerns outside the thesis scope.
 
