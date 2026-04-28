@@ -120,7 +120,7 @@ class EnvClassifier:
                 len(expected_fs),
             )
 
-            # P2-E: check SHA-256 against model_registry.json (warn-only — never blocks load)
+            # Registry SHA-256 check: warn-only — never blocks load; mismatches flag stale deployments.
             try:
                 import hashlib as _hl, json as _json, os as _os, pathlib as _pl
                 _bundle_path = _pl.Path(self.model_path)
@@ -333,10 +333,9 @@ class MLSharedResult:
     first set(). The stored value is an immutable MLTop2, so readers always
     see a consistent snapshot without partial updates.
 
-    P2-D: also stores the latest epistemic variance (mean of per-class tree
-    variance across the RF ensemble).  Stored in a separate lock slot so that
-    the hot set() / get() path for MLTop2 is not serialized with the slower
-    epistemic update (which runs every inference interval).
+    Also stores the latest epistemic variance (mean of per-class tree variance
+    across the RF ensemble) in a separate lock slot so the hot set() / get()
+    path for MLTop2 is not serialized with the slower epistemic update.
     """
 
     _DEFAULT: MLTop2 = MLTop2(ENV_INT_UNKNOWN, 0.0, ENV_INT_UNKNOWN, 0.0)
@@ -444,7 +443,7 @@ class MLInferenceThread(threading.Thread):
                         label_int_2=int(top2_cls),
                         proba_2=float(top2_p),
                     )
-                    # P2-D: epistemic variance — mean of per-class tree variance.
+                    # Epistemic variance: mean of per-class tree variance across the RF ensemble.
                     # CalibratedClassifierCV path: calibrated_classifiers_[0].estimator.estimators_
                     # Bare RF fallback: _rf.estimators_ directly.
                     try:

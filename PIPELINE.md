@@ -158,7 +158,7 @@ Cột **Nhãn** copy khái niệm từ sơ đồ (rút gọn xuống dòng nếu
 | `nir_enhanced BGR` | NE | cùng | `nir_enhanced` BGR cùng kích thước `nir_raw` | — | Nguồn NIR (trừ khi chọn raw) cho IMX/fusion |
 | `IMX: raw/enhanced + glare → resize display` | IMX | `main` nhánh `mode=="imx"` | raw vs enhanced, `nir_glare_eval` / nén tùy `thermal_proc.anti_glare_enabled` | `out` tới `display_size` | Một cảm biến; có `show_raw` / auto raw |
 | `Thermal: denoised path AGC + edge + colormap → resize display` | THD | `main` nhánh `thermal` | `thermal_raw` / `thermal_denoised` / AGC / edge / colormap / xoay 180 | `out` | Không qua `DisplayTemporalGlare` (nối tới shake trực tiếp trong sơ đồ) |
-| `Fusion: NIR + warp heat + fg_mask, H` | FUS | `main` `fusion` | NIR, `heat_map`, `fg_mask`, `H` hoặc `_H_fuse` | `out` (gradient hoặc fg mask; có khi chỉ NIR) | `fusion_mode_pre` ∈ `gradient` \| `fg_mask` (config) |
+| `Fusion: NIR + warp heat + fg_mask, H` | FUS | `main` `fusion` | NIR, `heat_map`, `fg_mask`, `H` hoặc `_H_fuse` | `out` (gradient hoặc fg mask; có khi chỉ NIR) | `fusion_overlay_mode` ∈ `gradient` \| `fg_mask` (CONFIG key; local var `_fusion_mode_pre`) |
 | `homography H 3×3 thermal → NIR` | H | `load_homography` (lúc init) | JSON `HOMOGRAPHY_PATH` | `H` + meta | Dùng fusion; work-scale: `_homography_scaled_to_work_size` |
 | `alpha_runtime × mask + NIR (có thể work-scale)` | BL | (nhánh bên trong fusion, `main`) | `alpha_runtime`, mặt nạ, `nir_work` | `out` (work size) trước `resize` cuối | Trộn heatmap+mask; chưa phải `display_size` nếu work \< display |
 | `DisplayTemporalGlareBlend if display_temporal_glare_enable` | TG | `display_pipeline` | `out`, `nir_need_compress`, `jerk_gate`, `soft_motion_active` | `out` | **Chỉ** `mode in ("imx","fusion")` khi bật; default config gốc `True` — profile throughput có thể tắt (xem `config.py` + RPI map) |
@@ -399,7 +399,7 @@ flowchart TB
 | `merge opt_cfg glare hint phụ` (MER) | `merge_opt_cfg_with_preset` + `apply_secondary_hint` | base + `ENV_PRESETS[stable]` | `opt_cfg_runtime` | Cập nhật `thermal_proc`, `nir_enhancer` khi đổi preset; E1 override. |
 | `opt_cfg_runtime` (O) | output S6 | — | dict + `env_display_grade` | Dùng ngay cho compositor/post frame hiện tại. |
 
-Bật/tắt: `env_mode` (off\|manual\|auto_rule), `ENV_CLASSIFICATION_INTERVAL`, `ML_INFERENCE_ENABLED`, `ML_INFERENCE_INTERVAL`, `ml_confidence_threshold`, v.v. — tắt hẳn: `env_mode: off` (ENV không đổi preset; vẫn merge base).
+Bật/tắt: `env_mode` (off\|manual\|auto_rule), `env_classification_interval` (CONFIG key; local `ENV_CLASSIFICATION_INTERVAL`), `ML_INFERENCE_ENABLED`, `ML_INFERENCE_INTERVAL`, `ml_confidence_threshold`, v.v. — tắt hẳn: `env_mode: off` (ENV không đổi preset; vẫn merge base).
 
 ---
 

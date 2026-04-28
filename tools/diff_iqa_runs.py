@@ -1,7 +1,7 @@
-"""diff_iqa_runs.py — Compare two phase3_runs CSVs and emit a Markdown delta table.
+"""diff_iqa_runs.py — Compare two batch IQA CSVs and emit a Markdown delta table.
 
 Usage:
-    python tools/diff_iqa_runs.py phase3_runs/round_A.csv phase3_runs/round_B.csv
+    python tools/diff_iqa_runs.py data/eval/iqa_runs/round_A.csv data/eval/iqa_runs/round_B.csv
     python tools/diff_iqa_runs.py --baseline round_A.csv --updated round_B.csv \\
         --out docs/tables/iqa/round_diff.md
 """

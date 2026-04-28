@@ -142,7 +142,7 @@ CONFIG: Dict[str, Any] = {
     "lean_disable_e1": False,   # disables E1 anomaly detector (Laplacian z-score blobs)
     "lean_disable_mad": False,  # disables MAD anomaly detector (temporal integrator)
     # [ENV] Adaptive environment presets
-    # RPi field / P3-B: use auto_rule + ML inference so bucket dispatch + session JSON reflect real ENV.
+    # auto_rule drives bucket dispatch and logs ENV class into session JSON; requires ML_INFERENCE_ENABLED or rule layer.
     "env_mode": "auto_rule",  # off | manual | auto_rule
     "env_manual_preset": "default",
     "env_fallback_preset": "default",
@@ -191,12 +191,12 @@ CONFIG: Dict[str, Any] = {
     # ── ML / ENV classifier (wired from main.py after offline schema validation) ──
     # Heavy: every-N-frame feature JSONL on SD; leave off unless collecting training features on-device.
     "ML_LOG_ENABLED": False,
-    # P2-A / P3-B: BRISQUE means per optical bucket in session_*.json (1/30 frames).
+    # BRISQUE no-reference score per optical bucket logged to session_*.json (1/30 frames).
     # Requires models/brisque/brisque_model_live.yml + brisque_range_live.yml (rsync or OpenCV extras).
     "iqa_logging_enabled": False,
     "ML_LOG_DIR": "logs/ml",
     "ML_LOG_INTERVAL": 5,    # log one feature record every N frames
-    # Default: Phase 1 retrain (TimeSeriesSplit CV + isotonic calibration). Override with env ML_MODEL_PATH.
+    # Default model path; override with env ML_MODEL_PATH. Trained with TimeSeriesSplit CV + isotonic calibration.
     "ML_MODEL_PATH": "models/production/env_classifier.joblib",
     # ── ML runtime inference (drives auto_rule with rule fallback when conf < threshold) ──
     # Set ML_MODEL_PATH to a .joblib on the Pi (file is gitignored — rsync separately).
@@ -245,8 +245,8 @@ RPI_THROUGHPUT_DEFAULTS: Dict[str, Any] = {
 RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "framecache_small_max_side": 96,
     "fusion_mask_blur_ksize": 7,
-    # M4 tuning: sweep_dehaze_d optimal for fog = omega=0.92
-    # fog log_rms=0.7419, fog pct_crush=0.006 (night protected by D.dark guard)
+    # Offline sweep: omega=0.92 maximises fog contrast (log_rms=0.7419) while the D.dark guard
+    # prevents crush on night classes (pct_crush=0.006 on fog; night frames returned unchanged).
     "fog_dehaze_omega": 0.92,
     "fusion_mask_blur_sigma": 2.0,
     "fusion_heatmap_interpolation": "nearest",
@@ -261,7 +261,7 @@ RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     # Skip the BGR↔LAB luma cap when no glare detected (~63% of dark-night frames).
     "display_luma_cap_glare_gate": True,
     # Optional NIR proc size cut: 320×240 → 240×180 (mentor §C.3; saves ~25% HybridNIR pixels).
-    # Gate kept here so Phase 2 can ablate independently if needed. Disabled by default.
+    # Optional NIR proc size cut (disabled by default; saves ~25% HybridNIR pixels at mild quality cost).
     # "nir_enhancer_proc_w": 240,
     # "nir_enhancer_proc_h": 180,
 }

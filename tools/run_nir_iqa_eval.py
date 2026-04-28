@@ -1,11 +1,11 @@
-"""run_phase3_eval.py — Phase 3 v2 batch evaluation driver.
+"""Batch NIR IQA evaluation driver — runs all buckets over a manifest.
 
-Runs batch_nir_enhancer.py for all buckets A–F over manifest_v2 and writes a
-dated CSV to phase3_runs/.
+Invokes ``batch_nir_enhancer.py`` for buckets A–F and writes a dated CSV under
+``data/eval/iqa_runs/`` (override with ``--out-dir``).
 
 Usage:
-    python tools/run_phase3_eval.py
-    python tools/run_phase3_eval.py --manifest data/eval/nir_val/manifest_v2.csv --dry-run
+    python tools/run_nir_iqa_eval.py
+    python tools/run_nir_iqa_eval.py --manifest data/eval/nir_val/manifest_v2.csv --dry-run
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from pathlib import Path
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default="data/eval/nir_val/manifest_v2.csv")
-    parser.add_argument("--out-dir", default="phase3_runs")
+    parser.add_argument("--out-dir", default="data/eval/iqa_runs")
     parser.add_argument("--buckets", nargs="+", default=list("ABCDEF"),
                         choices=list("ABCDEF"))
     parser.add_argument("--rain-sequence-mode", action="store_true")
@@ -45,7 +45,7 @@ def main() -> None:
     if args.dry_run:
         cmd.append("--dry-run")
 
-    print(f"[run_phase3_eval] Writing to {out_csv}", file=sys.stderr)
+    print(f"[run_nir_iqa_eval] Writing to {out_csv}", file=sys.stderr)
     result = subprocess.run(cmd, check=False)
     if result.returncode != 0:
         print("ERROR: batch_nir_enhancer.py failed", file=sys.stderr)
@@ -77,7 +77,7 @@ def main() -> None:
             header = "| CSV | git | manifest_sha | note |\n|-----|-----|-------------|------|\n"
             manifest_log.write_text(header + content)
 
-    print(f"[run_phase3_eval] Done. Logged to {manifest_log}", file=sys.stderr)
+    print(f"[run_nir_iqa_eval] Done. Logged to {manifest_log}", file=sys.stderr)
 
 
 if __name__ == "__main__":

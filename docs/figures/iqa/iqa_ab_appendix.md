@@ -1,4 +1,4 @@
-# IQA A/B Appendix — NIR Bucket Evaluation (Phase 3 v2)
+# IQA A/B Appendix — NIR Bucket Evaluation (offline batch)
 
 **Living log** — updated after each iteration round. Never overwrite prior rounds; append dated subsections.
 
@@ -69,35 +69,35 @@
 ### Tool commands (reproducible)
 
 ```bash
-# Per-bucket sweeps (M1)
+# Per-bucket sweeps
 python tools/sweep_hybrid_params.py --manifest data/eval/nir_val/manifest_v2.csv
 python tools/sweep_clahe_clip.py --frame-dir data/weather/gray/ --bucket B
 python tools/sweep_anti_glare.py --manifest data/eval/nir_val/manifest_v2.csv --out docs/tables/iqa/sweep_anti_glare_c.csv
 python tools/sweep_dehaze_omega.py --manifest data/eval/nir_val/manifest_v2.csv
 python tools/sweep_transition_blend.py --manifest data/eval/nir_val/manifest_v2.csv
 
-# Mis-dispatch matrix (M2)
+# Mis-dispatch matrix
 python tools/batch_nir_enhancer.py --manifest data/eval/nir_val/manifest_v2.csv \
     --bucket A B C D E F --out docs/tables/iqa/raw/mis_dispatch_matrix.csv
 
-# Dispatch consistency (M5)
+# Dispatch consistency (rule vs manifest)
 python tools/check_dispatch_consistency.py \
     --manifest data/eval/nir_val/manifest_v2.csv \
     --out docs/tables/iqa/dispatch_consistency.md
 
-# Phase 3 eval driver (M6 rounds)
-python tools/run_phase3_eval.py --note "Round N: <what changed>"
+# Batch IQA eval driver (dated rounds under data/eval/iqa_runs/)
+python tools/run_nir_iqa_eval.py --note "Round N: <what changed>"
 
 # Diff between rounds
 python tools/diff_iqa_runs.py docs/tables/iqa/raw/mis_dispatch_matrix.csv \
-    phase3_runs/round_2026-04-28.csv
+    data/eval/iqa_runs/round_2026-04-28.csv
 ```
 
 ---
 
 ## 3. Per-Bucket Aggregate Results (diagonal — correct dispatch only)
 
-### Round 1 (2026-04-28, after M3/M4 tuning + all guards)
+### Round 1 (2026-04-28, after preset tuning + all guards)
 
 | Bucket | ENV_CLASS served | n | mean Δlog_rms | mean pct_sat_after | mean pct_crush_after | Notes |
 |--------|-----------------|---|:------------:|:-----------------:|:------------------:|-------|
@@ -305,9 +305,9 @@ Night_clear Δcrush: +0.084 → 0.000 ✓ | Normal_night: +0.068 → +0.001 ✓ 
 
 ---
 
-### Round 1 — 2026-04-28 (M3/M4 tuning + all 7 guards)
+### Round 1 — 2026-04-28 (preset tuning + all 7 guards)
 
-**Source CSV:** `phase3_runs/round_2026-04-28.csv` (1620 rows)  
+**Source CSV:** `data/eval/iqa_runs/round_2026-04-28.csv` (1620 rows)  
 **git commit:** f1a3c48  
 **manifest_sha:** 5f9aecb5e1ea
 
@@ -330,7 +330,7 @@ Night_clear Δcrush: +0.084 → 0.000 ✓ | Normal_night: +0.068 → +0.001 ✓ 
 | glare | A | −0.013 | **−0.034** | 0.000 | A.bright guard: sat 0.121→0.087 ✓ |
 | backlight | A | −0.016 | **−0.066** | 0.000 | A.bright guard: sat 0.195→0.129 (residual ⚠) |
 
-**Full diff:** run `python tools/diff_iqa_runs.py docs/tables/iqa/raw/mis_dispatch_matrix.csv phase3_runs/round_2026-04-28.csv`
+**Full diff:** run `python tools/diff_iqa_runs.py docs/tables/iqa/raw/mis_dispatch_matrix.csv data/eval/iqa_runs/round_2026-04-28.csv`
 
 ---
 
@@ -375,7 +375,7 @@ All guards have `# guard: <failure-mode> — see mis_dispatch_matrix_summary.md`
 ### Statistical limits
 
 - **Pre-registered stopping rules** declared before each sweep run; picked cell satisfies the rule (not global minimum) — prevents multiple-comparisons cherry-picking
-- **Bootstrap CIs (M2):** 200 resamples, seed=42; per-cell CIs in `mis_dispatch_matrix_summary.csv`
+- **Bootstrap CIs (mis-dispatch matrix):** 200 resamples, seed=42; per-cell CIs in `mis_dispatch_matrix_summary.csv`
 - **Domain shift (R3):** external datasets; IMX290 spectral characteristics not matched
 
 ### What this thesis does NOT claim

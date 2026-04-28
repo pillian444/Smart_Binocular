@@ -14,12 +14,6 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 import cv2 as cv
 
-try:
-    from scipy.ndimage import minimum_filter, maximum_filter
-    _HAS_SCIPY_NDIMAGE = True
-except ImportError:
-    _HAS_SCIPY_NDIMAGE = False
-
 # Guided filter (optional): requires opencv-contrib ``cv.ximgproc``
 try:
     _cv_ximgproc = cv.ximgproc  # noqa: F821
@@ -46,7 +40,7 @@ _brisque_warned = False
 
 
 def compute_brisque_score(frame: np.ndarray) -> Optional[float]:
-    """Return BRISQUE score for *frame* or None if unavailable (P2-A).
+    """Return BRISQUE score for *frame* or None if the model files are absent.
 
     Lower = better perceptual quality. Used as a comparative metric across
     night-relevant optical buckets A/B/D/E; not a ground-truth quality oracle.

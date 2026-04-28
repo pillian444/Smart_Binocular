@@ -17,7 +17,8 @@ import cv2 as cv
 def display_luminance_cap_bgr(frame_bgr: np.ndarray, l_max: int = 240) -> np.ndarray:
     """Clamp LAB L channel to reduce screen glare (Tier S4).
 
-    Kept for backward compatibility. Prefer :func:`display_grade_and_cap_bgr` in new code.
+    Used in ``luma_only`` display_grade_mode; for grading + cap in a single pass use
+    :func:`display_grade_and_cap_bgr`.
     """
     if frame_bgr is None or frame_bgr.size == 0:
         return frame_bgr
@@ -25,60 +26,6 @@ def display_luminance_cap_bgr(frame_bgr: np.ndarray, l_max: int = 240) -> np.nda
     l, a, b = cv.split(lab)
     np.minimum(l, min(int(l_max), 255), out=l)
     return cv.cvtColor(cv.merge([l, a, b]), cv.COLOR_LAB2BGR)
-
-
-def display_color_grade_bgr(
-    frame_bgr: np.ndarray,
-    *,
-    brightness: float = 0.0,
-    contrast: float = 1.0,
-    saturation: float = 1.0,
-    warmth: float = 0.0,
-    shadows: float = 0.0,
-    highlights: float = 0.0,
-) -> np.ndarray:
-    """ENV-driven display grading in a single light LAB pass (Pi-safe).
-
-    Kept for backward compatibility. Prefer :func:`display_grade_and_cap_bgr` in new code.
-
-    - brightness: shifts L by ``brightness * 255`` (typical range about ±0.12)
-    - contrast: scales L around mid-gray 128
-    - saturation: scales a,b around 128
-    - warmth: shifts a (green–magenta)
-    - shadows / highlights: gentle lift on shadows and roll-off on highlights in L
-    """
-    if frame_bgr is None or frame_bgr.size == 0:
-        return frame_bgr
-    if (
-        abs(brightness) < 1e-6
-        and abs(contrast - 1.0) < 1e-6
-        and abs(saturation - 1.0) < 1e-6
-        and abs(warmth) < 1e-6
-        and abs(shadows) < 1e-6
-        and abs(highlights) < 1e-6
-    ):
-        return frame_bgr
-    lab = cv.cvtColor(frame_bgr, cv.COLOR_BGR2LAB)
-    l, a, b = cv.split(lab)
-    lf = l.astype(np.float32)
-    if abs(shadows) > 1e-6:
-        mask = np.clip((128.0 - lf) / 128.0, 0.0, 1.0)
-        lf = lf + shadows * 40.0 * mask
-    if abs(highlights) > 1e-6:
-        hm = np.clip((lf - 200.0) / 55.0, 0.0, 1.0)
-        lf = lf - highlights * 35.0 * hm
-    lf = lf + brightness * 255.0
-    lf = (lf - 128.0) * float(contrast) + 128.0
-    lf = np.clip(lf, 0.0, 255.0)
-    af = a.astype(np.float32)
-    bf = b.astype(np.float32)
-    af = (af - 128.0) * float(saturation) + 128.0 + warmth * 40.0
-    bf = (bf - 128.0) * float(saturation) + 128.0
-    out = cv.cvtColor(
-        cv.merge([lf.astype(np.uint8), np.clip(af, 0, 255).astype(np.uint8), np.clip(bf, 0, 255).astype(np.uint8)]),
-        cv.COLOR_LAB2BGR,
-    )
-    return out
 
 
 def display_grade_and_cap_bgr(
@@ -92,12 +39,11 @@ def display_grade_and_cap_bgr(
     shadows: float = 0.0,
     highlights: float = 0.0,
 ) -> np.ndarray:
-    """Single BGR↔LAB pass: color grading and luminance cap combined.
+    """Single BGR↔LAB pass: ENV-driven color grading and luminance cap combined.
 
-    Replaces sequential ``display_color_grade_bgr`` + ``display_luminance_cap_bgr``,
-    saving one BGR↔LAB round trip per 800×480 frame in ``main``.
-
-    Parameter meanings match :func:`display_color_grade_bgr`; ``l_max`` is the Tier S4 L ceiling.
+    Saves one BGR↔LAB round trip per frame versus separate grading and cap steps.
+    ``l_max`` is the Tier S4 L ceiling; all other parameters shift the respective
+    LAB channel. See :func:`display_luminance_cap_bgr` for cap-only mode.
     """
     if frame_bgr is None or frame_bgr.size == 0:
         return frame_bgr

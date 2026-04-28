@@ -155,7 +155,7 @@ def _homography_scaled_to_work_size(
 # Module-level capture integrity chain (initialised in main() after save_dir exists).
 _capture_chain: Optional[CaptureIntegrityChain] = None
 
-# ── Module-level capture meta writer (Bug fix #7: moved out of loop) ──────────
+# ── Module-level capture meta writer (defined once; not redefined each frame) ──
 
 def write_capture_meta(
     path_png: str,
@@ -1003,8 +1003,8 @@ def main() -> None:
             )
             _prev_th_detail_mode = bool(getattr(thermal_proc, "last_detail_mode_active", False))
 
-        # ── Bug fix #4+5: Cache NIR luminance ONCE per frame before ENV block ─
-        # Reuses green-channel proxy from FrameCache; avoids redundant resizes in
+        # Cache NIR luminance ONCE per frame before the ENV block.
+        # Reuses the green-channel proxy from FrameCache; avoids redundant resizes in
         # brightness/std helpers and the NIR glare metric path.
         # Caches glare tuple from the ENV block for reuse on the display path when possible.
         _nir_gray_cache: Optional[np.ndarray] = None
@@ -1456,9 +1456,8 @@ def main() -> None:
                     cv.putText(out, f"BG warming... {thermal_proc.warmup_pct}%",
                                (10, 48), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
 
-        # ── Bug fix #1: Double IIR blend fix ─────────────────────────────────
-        # temporal_glare.process() applies IIR when nir_need_compress and not jerk.
-        # shake.process(mode="blend") ALSO applies IIR.
+        # Guard against double IIR: temporal_glare.process() applies IIR when
+        # nir_need_compress and not jerk; shake.process(mode="blend") ALSO applies IIR.
         # Fix: when temporal blend was applied, pass soft_motion_active=True to shake
         # so shake skips its own blend (both guards lead to pass-through).
         with _stage_profiler("blend"):
@@ -1488,7 +1487,7 @@ def main() -> None:
                     soft_motion_active=(soft_motion_active or _temporal_blend_applied),
                 )
 
-            # ── Bug fix #3: Merge LAB passes (1 BGR↔LAB round trip instead of 2) ─
+            # Single BGR↔LAB round trip: grade and luminance cap combined.
             _dgm = str(cfg.get("display_grade_mode", "full")).strip().lower()
             _l_cap = int(opt_cfg_runtime["display_l_max"])
             if glare_nir or glare_th:

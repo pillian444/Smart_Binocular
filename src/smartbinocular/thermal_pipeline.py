@@ -28,6 +28,7 @@ def thermal_highlight_need_compress(
     high_pct: float = 99.0,
     saturate_at: float = 240.0,
 ) -> bool:
+    """True when the high-tail percentile of the frame meets or exceeds the saturation threshold."""
     f = frame_u8.astype(np.float32)
     p_hi = float(np.percentile(f, high_pct))
     return p_hi >= saturate_at
@@ -44,14 +45,6 @@ def thermal_glare_hud_should_apply(
     p_hi = float(np.percentile(f, high_pct))
     mx = float(np.max(f))
     return p_hi >= saturate_at and mx >= min_max_u8
-
-
-def thermal_anti_glare_should_apply(
-    frame_u8: np.ndarray,
-    high_pct: float = 99.0,
-    saturate_at: float = 240.0,
-) -> bool:
-    return thermal_highlight_need_compress(frame_u8, high_pct, saturate_at)
 
 
 def thermal_anti_glare(
