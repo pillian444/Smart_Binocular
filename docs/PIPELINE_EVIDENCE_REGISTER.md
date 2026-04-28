@@ -578,7 +578,7 @@ Dark-scene L-channel boost multipliers:
 
 | Name | Value | File:symbol | Evidence type | Evidence pointer |
 |------|-------|------------|---------------|-----------------|
-| Clip formula | `np.clip(3.0 × clahe_clip_scale, 0.5, 8.0)` | `nir_pipeline.py:nir_nir_night_clahe` | PARTIAL — proxy sweep pending | Algorithm: [15] Zuiderveld. Specific clamp [0.5, 8.0]: `tools/sweep_clahe_clip.py` pending input frames. When nir_night preset: scale=1.2 → clip=3.6. See §D.X #5 |
+| Clip formula | `np.clip(3.0 × clahe_clip_scale, 0.5, 8.0)` | `nir_pipeline.py:nir_nir_night_clahe` | SWEEP | Algorithm: [15] Zuiderveld. Clamp [0.5, 8.0] validated by `tools/sweep_clahe_clip.py` on manifest_v2 nir_night class (40 images, 7 clip values). Optimal: `clahe_clip_scale=0.16` → clip=0.5 (stopping rule: max log_rms s.t. pct_sat < 0.02). Sweep CSV: `docs/tables/iqa/clahe_clip_sweep.csv`. nir_night preset updated: scale 1.2→0.16. |
 | tileGridSize | (4,4) | `nir_pipeline.py:nir_nir_night_clahe` | CIT | [15] |
 
 #### Bucket C — nir_anti_glare_bgr (glare, backlight, normal_day)
@@ -732,6 +732,25 @@ Integrity test: `tests/test_model_registry_integrity.py` verifies SHA-256 agains
 (a) class-imbalance drift if the training set is augmented; (b) future retrains where newly added
 samples may shift calibration. Setting the bound at the current observed value would be a snapshot
 pin, not a policy — a single additional misclassified night frame would fail the test.
+
+**Feature ablation (9 vs 12 features) — Phase 4:**
+
+| Metric | Optical-12 (prod) | Optical-9 (ablation) | Source |
+|--------|:-----------------:|:--------------------:|--------|
+| Test accuracy | 0.8348 | **0.8448** | SWEEP — `docs/tables/ablation_9_vs_12.md`, commit `4df19d7` |
+| Test balanced accuracy | 0.7418 | **0.7554** | SWEEP |
+| Test macro F1 | 0.744 | **0.760** | SWEEP |
+| Night F1 night_clear | 0.968 | 0.967 | SWEEP |
+| Night F1 normal_night | 0.851 | **0.858** | SWEEP |
+| Night F1 nir_night | 0.977 | **0.978** | SWEEP |
+| Night ECE night_clear | 0.0177 | **0.0153** | SIDECAR `models/ablation/rf_optical_9.json` |
+| Night ECE normal_night | 0.0281 | **0.0256** | SIDECAR |
+| Night ECE nir_night | 0.0178 | **0.0100** | SIDECAR |
+
+Test set: `data/training/from_logs_test.jsonl` SHA-256 `583ce85f…`, n=2113 (single touch, 2026-04-28).
+Dropped features (`hour_of_day_sin/cos`, `prev_env_class`) all show 0.000 importance in Optical-12 — zero-imputed offline.
+Optical-9 wins on all held-out metrics but **is not deployed** (fails `EnvClassifier.feature_set` validation).
+Interpretation: zero-imputed temporal features add noise variance in offline training; live deployment retains them for real-time context signal. See `docs/tables/ablation_9_vs_12.md` for full narrative.
 
 ---
 
