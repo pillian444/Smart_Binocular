@@ -109,8 +109,10 @@ def build_env_presets() -> Dict[str, Any]:
         "backlight": {
             "label": "backlight",
             "opt_overrides": {
-                "nir_high_pct": 92.0,
-                "nir_saturate_at": 226.0,
+                # M3 tuning: sweep_anti_glare_c optimal (high_pct=90, sat_at=220)
+                # pct_sat_after=0.0, Δlog_rms=+0.0472 ✓
+                "nir_high_pct": 90.0,
+                "nir_saturate_at": 220.0,
                 "display_l_max": 234,
                 "display_l_max_when_glare": 196,
                 "thermal_fg_max_ratio": 0.74,
@@ -271,6 +273,9 @@ def build_env_presets() -> Dict[str, Any]:
                 "display_l_max": 236,
                 "display_l_max_when_glare": 200,
                 "nir_gamma": 0.70,
+                # M3 tuning: sweep_hybrid_a optimal cell (ds=0.35, clip=0.5, proc=320×240)
+                # log_rms=0.9200, pct_sat=0.0448 < 0.05 stopping rule ✓
+                "nir_enhancer_detail_strength": 0.35,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.05, "feature_e1_min_area": 8},
@@ -314,8 +319,10 @@ def build_env_presets() -> Dict[str, Any]:
                 "display_l_max": 232,
                 "display_l_max_when_glare": 194,
                 "temporal_prev_weight": 0.48,
-                "nir_high_pct": 93.0,
-                "nir_saturate_at": 228.0,
+                # M3 tuning: sweep_anti_glare_c optimal (high_pct=90, sat_at=220)
+                # pct_sat_after=0.0011, Δlog_rms=+0.0493 ✓
+                "nir_high_pct": 90.0,
+                "nir_saturate_at": 220.0,
                 "thermal_fg_max_ratio": 0.72,
             },
             "thermal_extra": {"thermal_detect_use_anti_glare": True},
@@ -330,7 +337,9 @@ def build_env_presets() -> Dict[str, Any]:
                 "temporal_prev_weight": 0.44,
                 "display_l_max": 238,
                 "display_l_max_when_glare": 204,
-                "nir_enhancer_clahe_clip_scale": 1.2,
+                # M3 tuning: sweep_clahe_clip optimal for night = clip=0.5
+                # scale = 0.5/3.0 ≈ 0.16 → clip = max(0.5, 3×0.16=0.48) = 0.5
+                "nir_enhancer_clahe_clip_scale": 0.16,
             },
             "thermal_extra": {},
             "e1_overrides": {"feature_e1_z_thresh": 1.15, "feature_e1_min_area": 8},

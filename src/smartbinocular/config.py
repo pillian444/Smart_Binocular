@@ -245,6 +245,9 @@ RPI_THROUGHPUT_DEFAULTS: Dict[str, Any] = {
 RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "framecache_small_max_side": 96,
     "fusion_mask_blur_ksize": 7,
+    # M4 tuning: sweep_dehaze_d optimal for fog = omega=0.92
+    # fog log_rms=0.7419, fog pct_crush=0.006 (night protected by D.dark guard)
+    "fog_dehaze_omega": 0.92,
     "fusion_mask_blur_sigma": 2.0,
     "fusion_heatmap_interpolation": "nearest",
     "nir_hybrid_update_rate": 20,

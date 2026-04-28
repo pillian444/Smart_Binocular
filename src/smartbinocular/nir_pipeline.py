@@ -265,6 +265,10 @@ def nir_anti_glare_bgr(
     gamma: float = 0.72,
 ) -> np.ndarray:
     """C4 NIR: highlight gate + A1-lite tone map in one pass (no post-CLAHE)."""
+    # guard: C — require mean brightness > 60/255 to avoid darkening deep-night scenes
+    # see mis_dispatch_matrix_summary.md (bucket=C, passthrough confirmed on night classes)
+    if float(np.mean(frame_bgr)) < 60.0:
+        return frame_bgr
     if not nir_highlight_need_compress(frame_bgr, high_pct, saturate_at):
         return frame_bgr
     return nir_a1_lite_tone_map_bgr(frame_bgr, gamma=gamma)
@@ -276,7 +280,11 @@ def nir_nir_night_clahe(frame: np.ndarray, clahe_clip_scale: float = 1.0) -> np.
     """Bucket B: NIR-night — one CLAHE at clip=3.0×scale on LAB L channel. ~1-2 ms."""
     lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
     l, a, b = cv.split(lab)
-    clip = float(np.clip(3.0 * clahe_clip_scale, 0.5, 8.0))
+    # guard: B — clamp clip_scale to 0.5 when input is bright to prevent sat residue
+    # see mis_dispatch_matrix_summary.md (bucket=B, env=backlight/extreme_bright)
+    pct_sat = float((frame > 250).mean())
+    effective_scale = min(clahe_clip_scale, 0.5) if pct_sat > 0.10 else clahe_clip_scale
+    clip = float(np.clip(3.0 * effective_scale, 0.5, 8.0))
     clahe = cv.createCLAHE(clipLimit=clip, tileGridSize=(4, 4))
     return cv.cvtColor(cv.merge([clahe.apply(l), a, b]), cv.COLOR_LAB2BGR)
 
@@ -289,7 +297,13 @@ def nir_dehaze_lite(frame: np.ndarray, omega: float = 0.85) -> np.ndarray:
     omega controls transmission strength: 0.5 (subtle) – 0.95 (aggressive).
     """
     orig_h, orig_w = frame.shape[:2]
-    small = cv.resize(frame, (160, 120), interpolation=cv.INTER_AREA)
+    # guard: D — return input unchanged on dark scenes (DCP adds crush on night imagery)
+    # see mis_dispatch_matrix_summary.md (bucket=D, env=night_clear/normal_night/mixed_edge)
+    small_check = cv.resize(frame, (160, 120), interpolation=cv.INTER_AREA)
+    I_check = small_check.astype(np.float32) / 255.0
+    if float(I_check.mean()) < 0.18 or float((I_check < 0.05).mean()) > 0.20:
+        return frame
+    small = small_check
     I = small.astype(np.float32) / 255.0
     dark = np.min(I, axis=2)
     dark = _min_filter(dark, 5)
@@ -310,8 +324,22 @@ class RainTemporalMedian:
     def __init__(self, n_frames: int = 3) -> None:
         self.n = max(2, int(n_frames))
         self._buf: deque = deque(maxlen=self.n)
+        self._static_count: int = 0  # consecutive near-static frames
 
     def process(self, frame: np.ndarray) -> np.ndarray:
+        # guard: E — skip median on static scenes (saves ~4 ms for stationary camera)
+        # see mis_dispatch_matrix_summary.md (bucket=E, near-passthrough on non-rain classes)
+        if self._buf:
+            prev_mean = float(self._buf[-1].astype(np.float32).mean())
+            curr_mean = float(frame.astype(np.float32).mean())
+            if abs(curr_mean - prev_mean) < 0.5:
+                self._static_count += 1
+            else:
+                self._static_count = 0
+        if self._static_count >= 3:
+            self._buf.append(frame.copy())
+            return frame
+
         self._buf.append(frame.copy())
         if len(self._buf) < self.n:
             return frame
@@ -320,6 +348,7 @@ class RainTemporalMedian:
 
     def reset(self) -> None:
         self._buf.clear()
+        self._static_count = 0
 
 
 # ─── Bucket F: transition blend (A + C) ──────────────────────────────────────
@@ -338,6 +367,12 @@ def nir_transition_blend(
     w=0 (dark) → full Bucket A; w=1 (bright) → full Bucket C.
     """
     w = float(np.clip((nir_b_ema_norm - lo) / max(hi - lo, 1e-6), 0.0, 1.0))
+    # guard: F — short-circuit when w is degenerate to avoid A+C compute cost
+    # see mis_dispatch_matrix_summary.md (bucket=F, w saturates on extreme scenes)
+    if w < 0.02:
+        return nir_enhancer.process(frame, precomputed_small=precomputed_small)
+    if w > 0.98:
+        return nir_anti_glare_bgr(frame)
     a_out = nir_enhancer.process(frame, precomputed_small=precomputed_small)
     c_out = nir_anti_glare_bgr(frame)
     return cv.addWeighted(a_out, 1.0 - w, c_out, w, 0.0)
@@ -519,8 +554,12 @@ class HybridNIREnhancer:
             l_enh = l_enh + self.detail_strength * (l_enh - blur)
 
         # Dark-scene L boost on BGR path (no grayscale conversion).
-        if cur_bright < 0.45:
-            night_boost = 2.2 if cur_bright < 0.15 else (1.6 if cur_bright < 0.25 else 1.3)
+        # guard: A.bright — skip night_boost on medium/bright inputs to prevent oversaturation
+        # Threshold 0.30 (76/255) avoids 1.3× boost on intermediate-brightness NIR scenes
+        # (e.g. nir_night at mean green 0.235–0.431) while preserving 2.2×/1.6× for dark.
+        # see mis_dispatch_matrix_summary.md (bucket=A, env=nir_night/backlight/mixed_edge)
+        if cur_bright < 0.30:
+            night_boost = 2.2 if cur_bright < 0.15 else 1.6
             l_enh = l_enh * night_boost
 
         l_out = np.clip(l_enh * 255, 0, 255).astype(np.uint8)
@@ -575,6 +614,10 @@ class HybridNIREnhancer:
         cur_bright = float(np.mean(small[:, :, 1])) / 255.0
         self.brightness_buffer.append(cur_bright)
 
+        # guard: A.dark — suppress detail_strength on extreme-dark inputs to avoid noise amp
+        # see mis_dispatch_matrix_summary.md (bucket=A, env=mixed_edge/extreme_dark)
+        _effective_detail = 0.0 if cur_bright < 15.0 / 255.0 else self.detail_strength
+
         need_update = (
             self.frame_count % self.update_rate == 0
             or self.last_weight is None
@@ -593,7 +636,10 @@ class HybridNIREnhancer:
             weight = self.last_weight
 
         avg_b = float(np.mean(self.brightness_buffer)) if self.brightness_buffer else cur_bright
+        _saved_detail = self.detail_strength
+        self.detail_strength = _effective_detail  # apply A.dark guard for this frame
         enhanced = self._apply_clahe_boost(small, weight, avg_b, cur_bright=cur_bright)
+        self.detail_strength = _saved_detail
         enhanced = self._color_correct(enhanced, self.last_A)
 
         return cv.resize(enhanced, (orig_w, orig_h))

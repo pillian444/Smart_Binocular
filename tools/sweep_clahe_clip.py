@@ -163,8 +163,12 @@ def main():
                 f"| {round(sum(r['pct_crushed_new'] for r in vals)/len(vals), 6)} |\n"
             )
 
-    print(f"Written: {csv_path.relative_to(repo)}")
-    print(f"Written: {md_path.relative_to(repo)}")
+    try:
+        print(f"Written: {csv_path.relative_to(repo)}")
+        print(f"Written: {md_path.relative_to(repo)}")
+    except ValueError:
+        print(f"Written: {csv_path}")
+        print(f"Written: {md_path}")
     print(f"Processed {len(frames)} frame(s) × {len(clips)} clip values = {len(rows)} rows.")
 
 
