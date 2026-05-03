@@ -75,3 +75,72 @@ No changes to the frame loop, feature extraction, or display pipeline would be r
 In the thesis future-work chapter, Edge Impulse integration should be described as:
 
 > "A non-blocking extension point is available: `MLInferenceThread` is already isolated behind the `MLSharedResult` interface, allowing a future Edge Impulse `.eim` model to replace the scikit-learn RF bundle without changes to the frame loop. The pre-extracted-features mode eliminates the DSP coupling risk. Benchmarking on-device latency and calibration against the current RF baseline (macro F1 = 0.954 at τ=0.62) would determine whether the quantized MLP offers a practical advantage on the ARM Cortex-A72."
+
+---
+
+## Appendix — image-impulse experimental integration
+
+### Memo-vs-reality delta
+
+This memo was written assuming the Edge Impulse artifact would be a **pre-extracted-features MLP** (9–12 float32 columns → `run_classifier` with a `signal_t` wrapping the feature vector). The artifact that was actually exported is different:
+
+- **Task:** FOMO object detection (not classification)
+- **Input:** 128×128 RGB INT8 image (not a 9-column float vector)
+- **Output:** `(1, 16, 16, C)` INT8 heatmap — one box per qualifying grid cell
+- **Label:** single class `"person"` (threshold 0.8)
+
+The pre-extracted-features path described in the memo does not apply. The integration uses `tflite_runtime` to load the `.tflite` directly and postprocesses the heatmap in ~30 lines of numpy.
+
+### Bundle history
+
+| Bundle | `EI_CLASSIFIER_COMPILED` | `.tflite` present | Status |
+|--------|--------------------------|-------------------|--------|
+| `person_in_dark-cpp-mcu-v2-impulse-#2/` | 1 (EON-compiled) | No | Superseded |
+| `person_in_dark-cpp-linux-v3-impulse-#2/` | 0 (non-EON) | Yes | Integration target |
+
+The MCU/EON bundle had no extractable `.tflite` and triggered a compile-time `#error` when `USE_FULL_TFLITE=1` was applied. The Linux v3 export resolves both issues.
+
+### Integration path
+
+**Primary — Path A (`tflite-runtime` in Python):** `pip install tflite-runtime`, load `tflite_learn_974465_7.tflite`, run `interpreter.invoke()` in a daemon worker thread. Smallest blast radius: one optional module, no C++ build, no subprocess. Removal is two files.
+
+**Fallback — Path B (sidecar):** Build EI's `example-standalone-inferencing-linux` against the new bundle with `USE_FULL_TFLITE=1`. Same Python concurrency shape; only the worker's `_invoke()` body changes. Use only if `tflite-runtime` perf is unacceptable on RPi4B.
+
+### Flags
+
+| Env var | Default | Notes |
+|---------|---------|-------|
+| `EI_PERSON_IN_DARK_ENABLED` | `False` | Master switch |
+| `EI_PERSON_TFLITE_PATH` | `person_in_dark-cpp-linux-v3-impulse-#2/tflite-model/tflite_learn_974465_7.tflite` | |
+| `EI_PERSON_INFER_INTERVAL` | `10` | Submit every N optical frames (~3 Hz at 30 FPS) |
+| `EI_PERSON_FIT_MODE` | `crop` | Center-crop to square before 128×128 resize |
+| `EI_PERSON_THRESHOLD` | `0.8` | Matches `EI_CLASSIFIER_OBJECT_DETECTION_THRESHOLD` |
+| `EI_PERSON_DRAW_BBOX` | `False` | Amber bbox HUD overlay (debug only) |
+| `EI_PERSON_NUM_THREADS` | `2` | TFLite thread count; reserves 2 cores for main pipeline |
+
+### Installing `tflite-runtime` (optional `ei` extra)
+
+```bash
+pip install -e ".[ei]"          # uses pip install tflite-runtime
+```
+
+On older RPi images where the wheel is unavailable:
+- **piwheels:** `pip install --index-url https://www.piwheels.org/simple tflite-runtime`
+- **apt:** `sudo apt install python3-tflite-runtime`
+- **Full runtime:** install `tensorflow` or `tensorflow-lite`; `from tflite_runtime.interpreter import Interpreter` resolves identically for all three.
+
+No code change is required — the import path is the same regardless of which package provides the wheel.
+
+### Status
+
+Experimental; observability-only (HUD debug line + `ei_person` session JSON block). May be deleted at any time without affecting production NIR/thermal/fusion behavior.
+
+### Removal
+
+```bash
+git rm -r src/smartbinocular/experimental/ tools/ei_smoke.py
+git checkout -- src/smartbinocular/main.py src/smartbinocular/config.py \
+                src/smartbinocular/metrics.py pyproject.toml
+# optionally: git rm -r person_in_dark-cpp-linux-v3-impulse-#2/ person_in_dark-cpp-mcu-v2-impulse-#2/
+pytest tests/   # must pass green
+```

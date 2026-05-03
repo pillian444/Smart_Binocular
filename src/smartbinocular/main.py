@@ -613,6 +613,48 @@ def main() -> None:
     elif _ml_inference_enabled:
         print("  [ML] WARNING: ML_INFERENCE_ENABLED=True but ML_MODEL_PATH not set — inference disabled")
 
+    # ── Edge Impulse person-in-dark (experimental, default off) ──────────────
+    # Enable with EI_PERSON_IN_DARK_ENABLED=1. No effect on pipeline when disabled.
+    _ei_cfg = cfg.get("ei_person", {})
+    _ei_enabled: bool = bool(_ei_cfg.get("enabled", False))
+    if os.environ.get("EI_PERSON_IN_DARK_ENABLED", "").strip() in ("1", "true"):
+        _ei_enabled = True
+
+    _ei_worker = None
+    _ei_shared = None
+    _ei_infer_interval: int = int(_ei_cfg.get("infer_interval", 10))
+    _ei_draw_bbox: bool = bool(_ei_cfg.get("draw_bbox", False))
+    _ei_frame_idx: int = 0
+    _ei_metrics: dict = {
+        "frames_submitted": 0,
+        "frames_dropped_overflow": 0,
+        "inferences_ok": 0,
+        "inferences_err": 0,
+        "inference_ms_samples": [],
+        "detections_per_frame": [],
+    }
+
+    if _ei_enabled:
+        try:
+            from smartbinocular.experimental.ei_person_in_dark import EIWorker as _EIWorker
+            _ei_worker = _EIWorker(
+                tflite_path=str(_ei_cfg.get(
+                    "tflite_path",
+                    "person_in_dark-cpp-linux-v3-impulse-#2/tflite-model/tflite_learn_974465_7.tflite",
+                )),
+                num_threads=int(_ei_cfg.get("num_threads", 2)),
+                threshold=float(_ei_cfg.get("threshold", 0.8)),
+                fit_mode=str(_ei_cfg.get("fit_mode", "crop")),
+            )
+            _ei_worker.start()
+            _ei_shared = _ei_worker.get_shared()
+            print(f"  [EI] person-in-dark worker started (interval={_ei_infer_interval} frames)")
+        except Exception as _ei_exc:
+            import logging as _logging
+            _logging.getLogger(__name__).warning("[EI] Worker init failed: %s — continuing without it", _ei_exc)
+            _ei_worker = None
+            _ei_shared = None
+
     cv.namedWindow("SmartBinocular", cv.WINDOW_NORMAL)
     cv.resizeWindow("SmartBinocular", *display_size)
 
@@ -1217,6 +1259,16 @@ def main() -> None:
                 except Exception:  # noqa: BLE001
                     pass  # extract or array conversion failed — skip silently
 
+        # EI person-in-dark: non-blocking submit on the frame-loop thread.
+        # Preprocessing (crop/resize/quantize) runs here; invoke() is off-thread.
+        if _ei_worker is not None and nir_raw is not None:
+            _ei_frame_idx += 1
+            if _ei_frame_idx % _ei_infer_interval == 0:
+                _ei_metrics["frames_submitted"] += 1
+                _submitted = _ei_worker.submit_frame(_ei_frame_idx, nir_raw)
+                if not _submitted:
+                    _ei_metrics["frames_dropped_overflow"] += 1
+
         # E1 effective state: config flag AND CLI lean AND runtime toggle ('e' key).
         _e1_active: bool = phase1_e1_enabled and not _lean_e1 and _e1_runtime_enabled
         if mode in ("thermal", "fusion") and thermal_raw is not None and _e1_active:
@@ -1686,6 +1738,35 @@ def main() -> None:
                 (180, 220, 255),
             )
 
+        # EI person-in-dark — always accumulate metrics when enabled; HUD overlay requires debug=1.
+        # A1: counters moved out of debug gate so session JSON has non-null latency fields
+        # even when debug=False. See docs/eval/ei_person_find_in_dark/DECISIONS_AND_RISKS.md Q3.
+        if _ei_enabled and _ei_shared is not None:
+            _ei_r = _ei_shared.get()
+            _ei_n = len(_ei_r.detections)
+            _ei_metrics["inferences_ok"] += (0 if _ei_r.stale else 1)
+            _ei_metrics["inferences_err"] += (1 if _ei_r.stale else 0)
+            if not _ei_r.stale and _ei_r.inference_ms > 0:
+                _ei_metrics["inference_ms_samples"].append(_ei_r.inference_ms)
+            _ei_metrics["detections_per_frame"].append(_ei_n)
+            if bool(cfg.get("debug", False)):
+                _ei_best = f"{_ei_r.detections[0].score:.2f}" if _ei_n > 0 else "--"
+                _ei_age_ms = (time.perf_counter() - _ei_r.timestamp_monotonic) * 1000.0 if _ei_r.timestamp_monotonic > 0 else 0.0
+                _ei_stale_tag = " [stale]" if _ei_r.stale else ""
+                _put_right(
+                    f"EI: person×{_ei_n} best={_ei_best} inf={_ei_r.inference_ms:.0f}ms age={_ei_age_ms:.0f}ms{_ei_stale_tag}",
+                    110,
+                    (0, 165, 255),  # amber
+                )
+                if _ei_draw_bbox and _ei_n > 0:
+                    _dw, _dh = out.shape[1], out.shape[0]
+                    for _det in _ei_r.detections:
+                        _bx = int((_det.cx - _det.w / 2) * _dw)
+                        _by = int((_det.cy - _det.h / 2) * _dh)
+                        _bw = max(1, int(_det.w * _dw))
+                        _bh = max(1, int(_det.h * _dh))
+                        cv.rectangle(out, (_bx, _by), (_bx + _bw, _by + _bh), (0, 165, 255), 1)
+
         with _stage_profiler("display"):
             cv.imshow("SmartBinocular", out)
 
@@ -1700,10 +1781,14 @@ def main() -> None:
         _ml_infer_thread.stop()
         _ml_infer_thread.join(timeout=1.0)
 
+    if _ei_worker is not None:
+        _ei_worker.stop(timeout=1.0)
+
     thermal_cap.stop()
     nir_cap.stop()
     cv.destroyAllWindows()
     thesis_metrics.fusion_alpha = alpha
+    thesis_metrics.record_ei_metrics(_ei_metrics if _ei_enabled else None)
     rep = thesis_metrics.finalize()
     _ts = time.strftime("%Y%m%d-%H%M%S")
     _session_path = os.path.join(metrics_dir, f"session_{_ts}.json")

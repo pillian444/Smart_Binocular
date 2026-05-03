@@ -12,6 +12,7 @@ import glob as _glob
 import hashlib
 import json
 import math
+import numpy as np
 import os
 import platform
 import shutil
@@ -224,6 +225,8 @@ class ThesisRunMetrics:
     _brisque_sums: Dict[str, float] = field(default_factory=dict, repr=False)
     _brisque_sum_sqs: Dict[str, float] = field(default_factory=dict, repr=False)
     _brisque_ns: Dict[str, int] = field(default_factory=dict, repr=False)
+    # EI person-in-dark metrics (None when EI_PERSON_IN_DARK_ENABLED is False; key absent from JSON)
+    _ei_metrics: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
     def record_frame(
         self,
@@ -257,6 +260,14 @@ class ThesisRunMetrics:
             self.glare_th_frames += 1
         if not thermal_is_ready and mode in ("thermal", "fusion"):
             self.thermal_not_ready_frames += 1
+
+    def record_ei_metrics(self, ei_metrics: Optional[Dict[str, Any]]) -> None:
+        """Store EI person-in-dark counters collected during the session.
+
+        Called at shutdown with the raw accumulator dict from main, or None when
+        EI_PERSON_IN_DARK_ENABLED is False. When None, the key is absent from the session JSON.
+        """
+        self._ei_metrics = ei_metrics
 
     def record_brisque(self, bucket: str, score: float) -> None:
         """Accumulate a BRISQUE no-reference quality score for ``bucket`` (subsampled in ``main``)."""
@@ -393,6 +404,19 @@ class ThesisRunMetrics:
                     "n": bn,
                 }
             result["brisque_by_bucket"] = brisque_out
+        # EI person-in-dark block — absent when EI_PERSON_IN_DARK_ENABLED is False.
+        if self._ei_metrics is not None:
+            _inf_ms = self._ei_metrics.get("inference_ms_samples") or []
+            _dpf = self._ei_metrics.get("detections_per_frame") or []
+            result["ei_person"] = {
+                "frames_submitted": int(self._ei_metrics.get("frames_submitted", 0)),
+                "frames_dropped_overflow": int(self._ei_metrics.get("frames_dropped_overflow", 0)),
+                "inferences_ok": int(self._ei_metrics.get("inferences_ok", 0)),
+                "inferences_err": int(self._ei_metrics.get("inferences_err", 0)),
+                "mean_inference_ms": round(_metrics_mean(_inf_ms), 2) if _inf_ms else None,
+                "p95_inference_ms": round(float(np.percentile(_inf_ms, 95, method="linear")), 2) if len(_inf_ms) >= 20 else None,
+                "mean_detections_per_frame": round(_metrics_mean([float(x) for x in _dpf]), 4) if _dpf else None,
+            }
         return result
 
     def summary_line(self, report: Optional[Dict[str, Any]] = None) -> str:

@@ -34,6 +34,11 @@ ml-tools = [
     "joblib>=1.5,<2",           # tested 1.5.3
     "pyyaml>=6.0",
 ]
+# TFLite runtime for the Edge Impulse person-in-dark experiment.
+# On RPi4 Bookworm: pip install tflite-runtime
+# Older RPi images: pip install --index-url https://www.piwheels.org/simple tflite-runtime
+# Or: sudo apt install python3-tflite-runtime
+ei = ["tflite-runtime"]
 
 [tool.setuptools.package-data]
 smartbinocular = ["assets/*.json"]

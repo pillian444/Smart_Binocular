@@ -224,6 +224,21 @@ CONFIG: Dict[str, Any] = {
         "build_label": "rpi_p3b",
         "notes_short": "rsync deploy; set operator_id/notes before run",
     },
+    # ── Edge Impulse person-in-dark experimental integration ──────────────────
+    # Default off. Enable with EI_PERSON_IN_DARK_ENABLED=1.
+    # Does not affect env selection or any pipeline output when disabled.
+    "ei_person": {
+        "enabled": False,
+        "tflite_path": (
+            "person_in_dark-cpp-linux-v3-impulse-#2/"
+            "tflite-model/tflite_learn_974465_7.tflite"
+        ),
+        "infer_interval": 10,   # submit every N optical frames (~3 Hz at 30 FPS)
+        "fit_mode": "crop",     # center-crop to square before 128×128 resize
+        "threshold": 0.8,       # matches EI_CLASSIFIER_OBJECT_DETECTION_THRESHOLD
+        "draw_bbox": False,    # amber box HUD overlay (debug only; default off per EDGE_IMPULSE_FUTURE_WORK.md)
+        "num_threads": 2,       # TFLite thread count; leaves 2 cores for main pipeline
+    },
 }
 
 # Merged over ``CONFIG`` (shallow) when ``rpi_throughput`` is True in ``main``.
@@ -255,7 +270,7 @@ RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "nir_enhancer_patch_size": 3,
     "thermal_display_edge_strength": 0.0,
     "env_classification_interval": 30,
-    "ML_INFERENCE_INTERVAL": 15,
+    "ML_INFERENCE_INTERVAL": 10,
     "thermal_colormap_levels": 64,
     "fusion_warp_work_scale": 0.5,
     # Skip the BGR↔LAB luma cap when no glare detected (~63% of dark-night frames).
