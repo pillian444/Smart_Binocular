@@ -18,6 +18,7 @@ build/
 # ── Large local datasets (see data/README.md) ────────────────────────────────
 data/weather/
 data/thermal_optional/
+data/find-person-in-the-dark/
 fusion_captures/
 
 
@@ -36,8 +37,15 @@ scripts/*
 data/_staging/
 
 # -- Weekly report files ───────────────────────────────────────────────────────
+Thesis_report/
 weekly_report/
 weekly_report.md
 data/eval/nir_val/clahe_frames/
+
+# ── Person in dark ───────────────────────────────────────────────────────────────
 person_in_dark-cpp-linux-v3-impulse-#2/
 person_in_dark-cpp-mcu-v2-impulse-#2/
+
+# ── Offline eval generated artefacts (large per-image files; summaries are committed) ────
+docs/eval/ei_person_find_in_dark/**/padilla_gt/
+docs/eval/ei_person_find_in_dark/**/per_image.csv
