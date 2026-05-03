@@ -1,4 +1,40 @@
-# EI Person-in-Dark Eval Plan — Status
+# Evaluation Campaign — Status
+
+> Last updated: 2026-05-03. Two campaigns tracked below.
+
+---
+
+## Thesis Evaluation Campaign — Status
+
+> Mac-side: **complete**. RPi4-side: pending device sessions and thermal captures.
+
+### Done (Mac)
+
+| Phase | Artifacts | Notes |
+|---|---|---|
+| Scaffold + MANIFEST | `docs/thesis_eval/MANIFEST.md` | All topics, host/status/caption columns |
+| NIR enhancement | IQA round, CLAHE/dehaze/anti-glare sweeps, rain median N sweep (N∈{2,3,5,7}) | Copied from `data/eval/iqa_runs/` and `docs/tables/iqa/` |
+| Bucket dispatch | Bucket gallery, dispatch consistency MD (12.6% rule/manifest agreement), per-bucket IQA table | 12.6% reflects cold-start EMA, not a bug |
+| ML classifier | Confusion matrix, ROC/PR per night class, F1-τ-abstention, learning curve, feature importance, reliability grid, per-class summary | Optical test set; NIR domain shift UNVERIFIED |
+| Fusion (PROXY) | Alpha sweep 1890 rows, A/B 270 rows, thermal contribution hist, per-class alpha, alpha curve | All dummy thermal; labeled PROXY |
+| Timing & performance | Stage timing bars, latency histogram, transitions CSV (18 RPi4 sessions) | Short sessions 24-244 s; ≥5-min pending |
+| Thermal sweeps | 3DNR sweep — THESIS_SKIP; rain median N — available | 3DNR needs RPi4 `.npy` sequences |
+| Open-question mini-studies (×6) | Fusion benefit by class, ML hysteresis stability, train/deploy gap, bucket-F coverage, DCP resolution tradeoff, FPS consistency | All with explicit limitation notes |
+| Pytest gates (×6) | `test_fusion_alpha_sweep_consistency`, `test_ab_fusion_vs_nir_consistency`, `test_rain_median_n_sweep`, `test_3dnr_alpha_sweep`, `test_thesis_manifest_integrity`, `test_session_inventory` | 256 passed 11 skipped; RPi4 gates opt-in via `THESIS_RPI_SESSIONS_OK=1` |
+
+### Pending (RPi4)
+
+| Item | Blocker |
+|---|---|
+| 3DNR alpha sweep | `data/eval/thermal_seq/*.npy` from MI48 recordings |
+| Kalman Q/R sweep | Same |
+| Session index (≥5-min sessions ×6) | Dedicated RPi4 capture sessions (§E matrix) |
+| Cross-platform IQA delta | RPi4 IQA round via `run_nir_iqa_eval.py` |
+| `test_session_inventory` green | Session index CSV populated |
+
+---
+
+## EI Person-in-Dark Eval Plan — Status
 
 > Closed: 2026-05-03. All phases executed or explicitly deferred.
 
