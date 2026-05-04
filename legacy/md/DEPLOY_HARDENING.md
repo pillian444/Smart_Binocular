@@ -139,7 +139,7 @@ evar = ml_shared_result.get_epistemic_var()  # Optional[float]
 
 ## 8. S4 Luminance-Cap Gate (`display_luma_cap_glare_gate`)
 
-`RPI_THROUGHPUT_MAX_DEFAULTS` sets `display_luma_cap_glare_gate: True`. When enabled **and** `display_grade_mode='luma_only'` (set by `RPI_THROUGHPUT_DEFAULTS`), the inline gate in `main.py` skips the `display_luminance_cap_bgr()` BGR↔LAB round-trip on any frame where neither the NIR glare flag nor the thermal glare flag is raised. When `display_grade_mode='full'`, `display_grade_and_cap_bgr()` runs unconditionally and the flag has no effect. Field evidence (schema 1.4-opt, `session_20260424-144637.json`): `blend` stage dropped from ~40 ms → ~10–11 ms when the gate suppressed most non-glare frames.
+`RPI_THROUGHPUT_MAX_DEFAULTS` sets `display_luma_cap_glare_gate: True`. When enabled **and** `display_grade_mode='luma_only'` (also set in the same block), the inline gate in `main.py` skips the `display_luminance_cap_bgr()` BGR↔LAB round-trip on any frame where neither the NIR glare flag nor the thermal glare flag is raised. When `display_grade_mode='full'`, `display_grade_and_cap_bgr()` runs unconditionally and the flag has no effect. Field evidence (schema 1.4-opt, `session_20260424-144637.json`): `blend` stage dropped from ~40 ms → ~10–11 ms when the gate suppressed most non-glare frames.
 
 **Trade-off:**
 

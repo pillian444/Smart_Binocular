@@ -200,14 +200,14 @@ python models/train_classifier.py \
 rsync -avz models/production/env_classifier.joblib pi@raspberrypi.local:~/smartBinocular/models/production/
 ```
 
-> **Performance knob**: `fusion_warp_work_scale` in CONFIG (default 0.75 in rpi_throughput_max mode).
+> **Performance knob**: `fusion_warp_work_scale` in CONFIG (default `0.5` when `rpi_throughput_max` merges `RPI_THROUGHPUT_MAX_DEFAULTS`).
 > Reducing to 0.5 shrinks the blend buffer from 600×360 to 400×240, saving ~15 ms/frame on
 > `fuse_blend_math` at the cost of slightly lower fusion resolution. Profile on device before committing.
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **smartBinocular** (2967 symbols, 6099 relationships, 178 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **smartBinocular** (2976 symbols, 6109 relationships, 178 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
 

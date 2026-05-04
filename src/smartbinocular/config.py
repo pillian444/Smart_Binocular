@@ -69,9 +69,7 @@ CONFIG: Dict[str, Any] = {
     "opt_profile": "handheld_pan",   # baseline | static_scan | handheld_pan | high_glare
     "opt_disable_profiles": False,
     "opt_haze_preset": False,
-    # When True, merge :data:`RPI_THROUGHPUT_DEFAULTS` in ``main`` (after CLI) for RPi field fps.
-    "rpi_throughput": True,
-    # When True, also merge :data:`RPI_THROUGHPUT_MAX_DEFAULTS` (aggressive fusion / cache / NIR / thermal cuts).
+    # When True, merge :data:`RPI_THROUGHPUT_MAX_DEFAULTS` in ``main`` (after CLI): full RPi throughput profile.
     "rpi_throughput_max": True,
     # Jerk / ML gray resize max side (64–128; lower = faster, coarser).
     "framecache_small_max_side": 128,
@@ -82,6 +80,28 @@ CONFIG: Dict[str, Any] = {
     "nir_enhancer_patch_size": 5,
     # A1: skip bearing, crosshair, and right HUD bearing text when False.
     "hud_bearing_enabled": True,
+    # UTC clock on HUD top bar. Set False to disable for A/B parity checks vs pre-refactor builds.
+    "hud_utc_clock_enabled": True,
+    # Processing profile: "quality" (full pipeline) | "throughput" | "raw" (minimal sensor passthrough).
+    # "throughput" maps to RPI_THROUGHPUT_MAX_DEFAULTS (apply_profile enforces regression lock).
+    # "raw" = no CLAHE/HybridNIR/fusion blend; in fusion mode forces single-sensor view + toast.
+    # Note: profile "raw" != show_raw (r/R keyboard per-mode preview flag) — do not conflate.
+    "display_profile": "quality",
+    # Per-profile verified flag: False → HUD shows [UNVERIFIED] badge until owner profiles on RPi.
+    "display_profile_verified": {"quality": True, "throughput": True, "raw": False},
+    # Network-derived coarse location (P2.5, default OFF for OPSEC).
+    "display_network_location": False,
+    "log_network_location": False,
+    "netloc_max_age_s": 600.0,
+    "netloc_provider": "ip",   # "ip" | "wifi" | "off"
+    # Video capture settings (P1).
+    "capture_video_codec": "mp4v",
+    "capture_video_max_mb": 2048,
+    "capture_video_on_disk_full": "stop",   # "stop" | (future: "rotate")
+    # Touch / GPIO controls (P1).
+    "controls_touch_enabled": True,
+    "controls_gpio_enabled": False,
+    "controls_chrome_autofade_s": 5.0,
     # ``full`` = LAB grade + L cap; ``luma_only`` = single L cap (Tier S4) without color grade.
     "display_grade_mode": "full",  # full | luma_only
     # When True, apply per-pixel anti-glare on thermal AGC *display* path. False = 3DNR + AGC + edge only.
@@ -229,10 +249,9 @@ CONFIG: Dict[str, Any] = {
     # Does not affect env selection or any pipeline output when disabled.
     "ei_person": {
         "enabled": False,
-        "tflite_path": (
-            "person_in_dark-cpp-linux-v3-impulse-#2/"
-            "tflite-model/tflite_learn_974465_7.tflite"
-        ),
+        # Copy from Edge Impulse Linux export → models/ei/ (see models/ei/README.md).
+        # Override: EI_PERSON_TFLITE_PATH. Path is relative to process CWD (repo root).
+        "tflite_path": "models/ei/person_in_dark_fomo_int8.tflite",
         "infer_interval": 10,   # submit every N optical frames (~3 Hz at 30 FPS)
         "fit_mode": "crop",     # center-crop to square before 128×128 resize
         "threshold": 0.8,       # matches EI_CLASSIFIER_OBJECT_DETECTION_THRESHOLD
@@ -241,23 +260,17 @@ CONFIG: Dict[str, Any] = {
     },
 }
 
-# Merged over ``CONFIG`` (shallow) when ``rpi_throughput`` is True in ``main``.
-RPI_THROUGHPUT_DEFAULTS: Dict[str, Any] = {
+# Merged over ``CONFIG`` (shallow) in ``main`` when ``rpi_throughput_max`` is True.
+# Single profile: lean HUD/display + lean features + aggressive fusion / thermal / NIR tuning.
+RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "hud_bearing_enabled": False,
     "display_grade_mode": "luma_only",
     "thermal_display_glare_suppression": False,
-    "thermal_display_edge_strength": 0.10,
     "nir_optical_lite": True,
     "display_temporal_glare_enable": False,
     "lean_disable_lk": True,
     "lean_disable_e1": True,
     "lean_disable_mad": True,
-    "ML_INFERENCE_INTERVAL": 15,
-}
-
-# Merged in ``main`` when ``rpi_throughput_max`` is True (after :data:`RPI_THROUGHPUT_DEFAULTS` if
-# ``rpi_throughput`` is also set — order: throughput base, then max overlay).
-RPI_THROUGHPUT_MAX_DEFAULTS: Dict[str, Any] = {
     "framecache_small_max_side": 96,
     "fusion_mask_blur_ksize": 7,
     # Offline sweep: omega=0.92 maximises fog contrast (log_rms=0.7419) while the D.dark guard
@@ -383,3 +396,76 @@ def resolve_optimization_profile(profile: str, haze_preset: bool, profiles_enabl
             }
         )
     return baseline
+
+
+# ── Processing profiles (P2) ─────────────────────────────────────────────────
+#
+# Three named profiles, each a partial CONFIG override.
+# apply_profile() returns a NEW dict (immutable pattern) — never mutates input.
+#
+# Regression lock: PROFILES["throughput"] MUST equal RPI_THROUGHPUT_MAX_DEFAULTS.
+# test_profile_apply.py enforces this. Do not diverge them.
+#
+# "raw" profile disables optional enhancement only — see PROFILE_HOTSWAP_BLACKLIST
+# for startup-only keys that must never appear in any profile dict.
+
+PROFILES: Dict[str, Dict[str, Any]] = {
+    # Full pipeline — no override. Semantically a no-op merge.
+    "quality": {},
+    # Throughput: must equal RPI_THROUGHPUT_MAX_DEFAULTS (regression-locked by tests).
+    "throughput": RPI_THROUGHPUT_MAX_DEFAULTS,
+    # Raw: closest to per-sensor output — no CLAHE, no HybridNIR, no fusion blend,
+    # no display grading beyond unavoidable visualization steps.
+    # Unavoidable: uint16→uint8 normalization (thermal), BGR layout for imshow.
+    # Optional (stripped): CLAHE, detail boost, temporal denoising, LAB grading.
+    "raw": {
+        "display_profile_raw_mode": True,      # sentinel read by nir_pipeline + display_pipeline
+        "nir_enhancer_detail_strength": 0.0,
+        "nir_enhancer_clahe_clip_scale": 0.0,  # 0 = skip CLAHE (interpreted by nir_pipeline)
+        "nir_optical_lite": True,              # skips C/D/F enhancement paths
+        "display_grade_mode": "luma_only",     # strip LAB color grading
+        "display_temporal_glare_enable": False,
+        "thermal_display_edge_strength": 0.0,
+        "thermal_bilateral_display_enable": False,
+    },
+}
+
+# Keys consumed only at startup (camera resolution, SPI clock, model path).
+# apply_profile() raises ValueError if any profile dict contains a blacklisted key.
+PROFILE_HOTSWAP_BLACKLIST: frozenset = frozenset({
+    "display_width",
+    "display_height",
+    "nir_capture_fps",
+    "nir_enhancer_proc_w",
+    "nir_enhancer_proc_h",
+    "homography_path",
+})
+
+# Runtime rate-limit for profile hot-swap (seconds between swaps).
+PROFILE_HOTSWAP_MIN_INTERVAL_S: float = 1.5
+
+# Assert at import time that no profile contains a blacklisted key.
+for _pname, _pdict in PROFILES.items():
+    _conflicts = PROFILE_HOTSWAP_BLACKLIST & _pdict.keys()
+    if _conflicts:
+        raise AssertionError(
+            f"Profile '{_pname}' contains blacklisted startup-only keys: {_conflicts}"
+        )
+del _pname, _pdict, _conflicts
+
+
+def apply_profile(cfg: Dict[str, Any], profile_name: str) -> Dict[str, Any]:
+    """Return a new cfg dict with the named profile merged in (immutable — never mutates input).
+
+    Raises ValueError if profile_name is unknown or if the profile dict (via PROFILES)
+    contains a key in PROFILE_HOTSWAP_BLACKLIST (belt-and-suspenders runtime guard).
+    """
+    if profile_name not in PROFILES:
+        raise ValueError(f"Unknown profile {profile_name!r}; valid: {list(PROFILES)}")
+    overrides = PROFILES[profile_name]
+    blacklisted = PROFILE_HOTSWAP_BLACKLIST & overrides.keys()
+    if blacklisted:
+        raise ValueError(
+            f"Profile '{profile_name}' contains startup-only keys: {blacklisted}"
+        )
+    return {**cfg, **overrides, "display_profile": profile_name}

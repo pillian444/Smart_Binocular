@@ -17,10 +17,7 @@ import time
 
 import numpy as np
 
-_DEFAULT_TFLITE = (
-    "person_in_dark-cpp-linux-v3-impulse-#2/"
-    "tflite-model/tflite_learn_974465_7.tflite"
-)
+_DEFAULT_TFLITE = "models/ei/person_in_dark_fomo_int8.tflite"
 
 _FIXTURE_CANDIDATES = [
     "tests/data/test_frame_640x480.jpg",

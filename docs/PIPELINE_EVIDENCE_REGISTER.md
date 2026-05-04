@@ -528,7 +528,7 @@ Resolver function: `nir_pipeline.py:resolve_optical_bucket`
 | Haze preset fusion_alpha_boost | +0.06 | `env_presets.py:build_env_presets` key "haze" → `fusion_alpha_boost` | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
 | Night-fog preset fusion_alpha_boost | +0.10 | `env_presets.py:build_env_presets` key "night_fog" → `fusion_alpha_boost` | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
 | ML-compositor secondary fog hint boost | +0.05 | `env_presets.py:_SECONDARY_HINT_OPT_DELTA` key "fog" → `fusion_alpha_boost` | DOC | `docs/research_report_20260415_env_policy_branching_optical_v4.md` |
-| Fg/gradient mode flag | fg (default) | `config.py:RPI_THROUGHPUT_DEFAULTS` | DOC | `CLAUDE.md` integration note #2 |
+| Fg/gradient mode flag | fg (default) | `config.py:RPI_THROUGHPUT_MAX_DEFAULTS` | DOC | `CLAUDE.md` integration note #2 |
 | Apply secondary hint policy | applies delta when hint in `_VALID_SECONDARY_HINTS` | `env_presets.py:apply_secondary_hint` | TEST | TC01–TC13 |
 
 ---

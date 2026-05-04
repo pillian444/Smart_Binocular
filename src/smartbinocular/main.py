@@ -36,18 +36,24 @@ from smartbinocular.config import (
     DEFAULT_DISPLAY_FOV_H_DEG,
     DEFAULT_DISPLAY_FOV_V_DEG,
     HOMOGRAPHY_PATH,
-    RPI_THROUGHPUT_DEFAULTS,
+    PROFILE_HOTSWAP_MIN_INTERVAL_S,
+    PROFILES,
     RPI_THROUGHPUT_MAX_DEFAULTS,
     TIER_S_DISPLAY_L_MAX,
     _configure_opencv_runtime,
     _opt_log,
+    apply_profile,
     resolve_optimization_profile,
 )
+from smartbinocular.hud import ChromeState, HudState, draw_control_chrome, draw_debug_overlays, draw_hud
+from smartbinocular.controls import BAR_HEIGHT as _CHROME_BAR_HEIGHT, MouseRouter
+from smartbinocular.recording import VideoRecorder
 from smartbinocular.metrics import (
     ThesisRunMetrics,
     _metrics_write_json,
     build_experiment_context,
     metrics_write_run_manifest,
+    redact_capture_paths,
 )
 from smartbinocular.env_presets import (
     ENV_PRESETS,
@@ -182,6 +188,7 @@ def write_capture_meta(
     bear_h: float,
     bear_v: float,
     frame: Optional[np.ndarray] = None,
+    profile_label: str = "",
 ) -> None:
     """Write sidecar JSON next to a saved PNG and optionally sign it with the integrity chain.
 
@@ -226,11 +233,13 @@ def write_capture_meta(
         bearing_h_deg=bear_h,
         bearing_v_deg=bear_v,
     )
+    # Active processing profile (additive field — no schema version bump)
+    meta["display_profile"] = profile_label or str(cfg.get("display_profile", "quality"))
     # Optional perceptual hash + chained HMAC over capture metadata
     if frame is not None and _capture_chain is not None:
         meta["frame_dhash"] = dhash(frame)
         _capture_chain.sign(meta)
-    _metrics_write_json(path_png.replace(".png", ".json"), meta)
+    _metrics_write_json(path_png.replace(".png", ".json"), redact_capture_paths(meta))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -276,10 +285,7 @@ def main() -> None:
     global _capture_chain
     cfg: Dict[str, Any] = dict(CONFIG)
     if bool(cfg.get("rpi_throughput_max", False)):
-        cfg.update(RPI_THROUGHPUT_DEFAULTS)
         cfg.update(RPI_THROUGHPUT_MAX_DEFAULTS)
-    elif bool(cfg.get("rpi_throughput", False)):
-        cfg.update(RPI_THROUGHPUT_DEFAULTS)
     _configure_opencv_runtime(cfg)
 
     # ── Lean pipeline flags ────────────────────────────────────────────────────
@@ -345,7 +351,6 @@ def main() -> None:
         "display_grade_mode": str(cfg.get("display_grade_mode", "full")),
         "thermal_display_glare_suppression": bool(cfg.get("thermal_display_glare_suppression", True)),
         "nir_optical_lite": bool(cfg.get("nir_optical_lite", False)),
-        "rpi_throughput": bool(cfg.get("rpi_throughput", False)),
         "rpi_throughput_max": bool(cfg.get("rpi_throughput_max", False)),
         "fix_nir_motion_gating": bool(cfg.get("fix_nir_motion_gating", True)),
         "fix_thermal_detail_preserve": bool(cfg.get("fix_thermal_detail_preserve", True)),
@@ -637,11 +642,13 @@ def main() -> None:
     if _ei_enabled:
         try:
             from smartbinocular.experimental.ei_person_in_dark import EIWorker as _EIWorker
+            _ei_tflite_default = "models/ei/person_in_dark_fomo_int8.tflite"
+            _ei_tflite = (
+                os.environ.get("EI_PERSON_TFLITE_PATH", "").strip()
+                or str(_ei_cfg.get("tflite_path", _ei_tflite_default))
+            )
             _ei_worker = _EIWorker(
-                tflite_path=str(_ei_cfg.get(
-                    "tflite_path",
-                    "person_in_dark-cpp-linux-v3-impulse-#2/tflite-model/tflite_learn_974465_7.tflite",
-                )),
+                tflite_path=_ei_tflite,
                 num_threads=int(_ei_cfg.get("num_threads", 2)),
                 threshold=float(_ei_cfg.get("threshold", 0.8)),
                 fit_mode=str(_ei_cfg.get("fit_mode", "crop")),
@@ -661,13 +668,34 @@ def main() -> None:
     # S1: default bearing reference is display centre; left click moves the probe pixel.
     a1_probe_xy = [display_size[0] // 2, display_size[1] // 2]
 
-    def _on_mouse_a1(event, x, y, _flags, _param):
-        """Left click moves the A1 bearing probe pixel used for HUD dH/dV."""
-        if event == cv.EVENT_LBUTTONDOWN:
+    _mouse_router = MouseRouter(display_size=display_size)
+    _button_action: list = [None]  # [Optional[str]] — set by mouse callback, read per frame
+    _CHROME_ACTIVE_ALPHA: float = 0.55
+    _CHROME_FADE_ALPHA: float = 0.15
+    _last_chrome_touch_t: float = time.monotonic()
+    _chrome_alpha: float = _CHROME_ACTIVE_ALPHA
+    _recorder: Optional[VideoRecorder] = None
+    _toast_text: Optional[str] = None
+    _toast_until_t: float = 0.0
+
+    # P2 — profile hot-swap state
+    _profile_cycle: list = list(PROFILES.keys())   # ["quality", "throughput", "raw"]
+    _current_profile: str = str(cfg.get("display_profile", "quality"))
+    _last_profile_swap_t: float = 0.0
+    _base_cfg: Dict[str, Any] = dict(cfg)           # startup snapshot; apply_profile merges onto this
+
+    def _on_mouse(event, x, y, _flags, _param):
+        """Route clicks: bottom bar → button action; scene area → A1 bearing probe."""
+        nonlocal _last_chrome_touch_t
+        action = _mouse_router.on_event(event, x, y)
+        if action is not None:
+            _button_action[0] = action
+            _last_chrome_touch_t = time.monotonic()
+        elif event == cv.EVENT_LBUTTONDOWN and y < display_size[1] - _CHROME_BAR_HEIGHT:
             a1_probe_xy[0] = x
             a1_probe_xy[1] = y
 
-    cv.setMouseCallback("SmartBinocular", _on_mouse_a1)
+    cv.setMouseCallback("SmartBinocular", _on_mouse)
 
     NIR_B_EMA = 0.18
     SWITCH_FRAMES = 28
@@ -805,8 +833,12 @@ def main() -> None:
             mode_switch_pending = "fusion"
             switch_frames_left = SWITCH_FRAMES
         elif key in (ord("r"), ord("R")) and mode in show_raw:
-            show_raw[mode] = not show_raw[mode]
-            print(f"{mode}: {'raw' if show_raw[mode] else 'processed'}")
+            # Profile "raw" clamps show_raw — r/R is a no-op when profile is raw
+            if cfg.get("display_profile") == "raw":
+                pass
+            else:
+                show_raw[mode] = not show_raw[mode]
+                print(f"{mode}: {'raw' if show_raw[mode] else 'processed'}")
         elif key == ord("a"):
             auto_start = time.time()
         elif key == ord("+") or key == ord("="):
@@ -823,6 +855,71 @@ def main() -> None:
                 _e1_runtime_enabled = not _e1_runtime_enabled
                 _state_str = "ON" if _e1_runtime_enabled else "OFF"
                 print(f"E1/MAD detector: {_state_str} (press E to toggle)")
+
+        # ── Button dispatch (from mouse [OPT]/[THM]/[FUS]/[CAP]/[REC]/[PROF]) ──
+        _action = _button_action[0]
+        _button_action[0] = None
+        if _action == "OPT" and mode != "imx":
+            mode_switch_pending = "imx"
+            switch_frames_left = SWITCH_FRAMES
+        elif _action == "THM" and mode != "thermal":
+            mode_switch_pending = "thermal"
+            switch_frames_left = SWITCH_FRAMES
+        elif _action == "FUS" and mode != "fusion":
+            mode_switch_pending = "fusion"
+            switch_frames_left = SWITCH_FRAMES
+        elif _action == "CAP":
+            key = ord("s")   # reuse existing `s` capture path below
+        elif _action == "REC":
+            key = ord("v")   # reuse video toggle path below
+        elif _action == "PROF":
+            key = ord("p")   # reuse profile cycle path below
+
+        # ── Profile cycle (p key or [PROF] button) ───────────────────────────
+        if key == ord("p"):
+            _now = time.monotonic()
+            if _now - _last_profile_swap_t >= PROFILE_HOTSWAP_MIN_INTERVAL_S:
+                _idx = _profile_cycle.index(_current_profile)
+                _next_profile = _profile_cycle[(_idx + 1) % len(_profile_cycle)]
+                cfg = apply_profile(_base_cfg, _next_profile)
+                _current_profile = _next_profile
+                _last_profile_swap_t = _now
+                thesis_metrics.pipeline_config = cfg
+                _toast_text = f"PROFILE: {_current_profile.upper()}"
+                _toast_until_t = _now + 2.0
+                # Profile "raw" forces single-sensor when in fusion mode.
+                # Operator must press [FUS] or key 3 to return — no auto-restore.
+                if _current_profile == "raw" and mode == "fusion":
+                    mode_switch_pending = "imx"
+                    switch_frames_left = SWITCH_FRAMES
+                    _toast_text = "RAW: single sensor only"
+                    _toast_until_t = _now + 3.0
+                print(f"[profile] → {_current_profile}")
+            else:
+                print(f"[profile] rate-limited; wait {PROFILE_HOTSWAP_MIN_INTERVAL_S:.1f}s")
+
+        # ── Video record toggle (v key or [REC] button) ───────────────────────
+        if key == ord("v"):
+            if _recorder is not None and _recorder.is_active:
+                _recorder.stop()
+                _recorder = None
+                _toast_text = "REC STOPPED"
+                _toast_until_t = time.monotonic() + 2.0
+            else:
+                _ts_rec = time.strftime("%Y%m%d-%H%M%S")
+                _rec_dir = os.path.join(save_dir, "video", session_id)
+                _rec_path = os.path.join(_rec_dir, f"{mode}_{_ts_rec}.mp4")
+                _recorder = VideoRecorder(
+                    max_mb=int(cfg.get("capture_video_max_mb", 2048)),
+                    codec=str(cfg.get("capture_video_codec", "mp4v")),
+                )
+                _recorder.start(
+                    _rec_path,
+                    fps=max(1.0, fps),
+                    frame_size=(int(display_size[0]), int(display_size[1])),
+                )
+                _toast_text = "REC START"
+                _toast_until_t = time.monotonic() + 2.0
 
         _th_idle, _nir_idle = _capture_hardware_idle_flags(mode, mode_switch_pending, cfg)
         thermal_cap.set_idle(_th_idle)
@@ -1259,16 +1356,6 @@ def main() -> None:
                 except Exception:  # noqa: BLE001
                     pass  # extract or array conversion failed — skip silently
 
-        # EI person-in-dark: non-blocking submit on the frame-loop thread.
-        # Preprocessing (crop/resize/quantize) runs here; invoke() is off-thread.
-        if _ei_worker is not None and nir_raw is not None:
-            _ei_frame_idx += 1
-            if _ei_frame_idx % _ei_infer_interval == 0:
-                _ei_metrics["frames_submitted"] += 1
-                _submitted = _ei_worker.submit_frame(_ei_frame_idx, nir_raw)
-                if not _submitted:
-                    _ei_metrics["frames_dropped_overflow"] += 1
-
         # E1 effective state: config flag AND CLI lean AND runtime toggle ('e' key).
         _e1_active: bool = phase1_e1_enabled and not _lean_e1 and _e1_runtime_enabled
         if mode in ("thermal", "fusion") and thermal_raw is not None and _e1_active:
@@ -1619,17 +1706,89 @@ def main() -> None:
             optical_bucket=_bucket,
         )
 
-        # Auto capture
+        # EI person-in-dark: same BGR as the on-screen frame for the current mode/profile
+        # (imx / thermal / fusion), after grade/cap and light overlays; before L1 HUD text.
+        # Preprocess (crop/resize/quantize) runs here; invoke() is off-thread.
+        if _ei_worker is not None:
+            _ei_frame_idx += 1
+            if (
+                out is not None
+                and int(getattr(out, "size", 0) or 0) > 0
+                and _ei_frame_idx % max(1, _ei_infer_interval) == 0
+            ):
+                if _ei_worker.submit_frame(_ei_frame_idx, out):
+                    _ei_metrics["frames_submitted"] += 1
+                else:
+                    _ei_metrics["frames_dropped_overflow"] += 1
+
+        # ── HUD Layer 1 (L1 — data — burned into all saved frames) ──────────
+        _profile_name = str(cfg.get("display_profile", "quality"))
+        _profile_verified_map = cfg.get(
+            "display_profile_verified", {"quality": True, "throughput": True, "raw": False}
+        )
+        _profile_verified = bool(
+            _profile_verified_map.get(_profile_name, False)
+            if isinstance(_profile_verified_map, dict)
+            else _profile_verified_map
+        )
+        _now_mono = time.monotonic()
+        _active_toast: Optional[str] = _toast_text if _now_mono < _toast_until_t else None
+        _hud_state = HudState(
+            mode=mode,
+            fps=fps,
+            alpha=alpha,
+            # Profile "raw" clamps show_raw — per-mode preview flag is suppressed
+            show_raw_preview=(
+                False if cfg.get("display_profile") == "raw"
+                else bool(show_raw.get(mode, False))
+            ),
+            display_size=(int(display_size[0]), int(display_size[1])),
+            jerk_active=bool(jerk_gate.active),
+            glare_nir=bool(glare_nir),
+            glare_th=bool(glare_th),
+            soft_motion_active=bool(soft_motion_active),
+            haze_active=bool(cfg.get("opt_haze_preset", False)),
+            env_mode_active=str(cfg.get("env_mode", "off")).strip().lower() != "off",
+            env_stable=env_stable_for_hud,
+            lean_active=bool(_lean_lk or _lean_e1 or _lean_mad),
+            e1_off=bool(phase1_e1_enabled and not _lean_e1 and not _e1_runtime_enabled),
+            bear_h=bear_h,
+            bear_v=bear_v,
+            hud_bear_enabled=_hud_bear,
+            a1_probe_xy=(int(a1_probe_xy[0]), int(a1_probe_xy[1])),
+            utc_clock_enabled=bool(cfg.get("hud_utc_clock_enabled", True)),
+            utc_time=time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime()),
+            profile_label=_profile_name.upper(),
+            profile_verified=_profile_verified,
+            net_location=None,  # P2.5: populated by NetLocReader when implemented
+            capture_indicator=_active_toast,
+        )
+        with _stage_profiler("hud"):
+            out = draw_hud(out, _hud_state)
+
+        # L1 raster — saved to disk (PNG stills and video). Never contains L2 chrome.
+        saveable_out = out
+
+        # ── Video recording ───────────────────────────────────────────────────
+        if _recorder is not None and _recorder.is_active:
+            _recorder.write_nowait(saveable_out)
+            if _recorder.disk_limit_hit:
+                _recorder.stop()
+                _recorder = None
+                _toast_text = "REC STOPPED: DISK"
+                _toast_until_t = time.monotonic() + 3.0
+
+        # ── Auto capture ──────────────────────────────────────────────────────
+        _auto_countdown_text: Optional[str] = None
         if auto_start is not None:
             elapsed = time.time() - auto_start
             countdown = max(0, AUTO_DELAY - int(elapsed))
             if countdown > 0:
-                cv.putText(out, f"Capture in {countdown}s...", (display_size[0] // 2 - 80, 48),
-                           cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
+                _auto_countdown_text = f"Capture in {countdown}s..."
             else:
                 ts = time.strftime("%Y%m%d-%H%M%S")
                 path = os.path.join(save_dir, f"auto_{mode}_{ts}.png")
-                cv.imwrite(path, out)
+                cv.imwrite(path, saveable_out)
                 write_capture_meta(
                     path, "timer_auto",
                     mode=mode, show_raw=show_raw, jerk_gate=jerk_gate,
@@ -1644,15 +1803,16 @@ def main() -> None:
                     fps=fps, alpha=alpha, nir_brightness=nir_brightness,
                     nir_b_ema=nir_b_ema, nir_use_raw_auto=nir_use_raw_auto,
                     bear_h=bear_h, bear_v=bear_v,
-                    frame=out,
+                    frame=saveable_out, profile_label=_profile_name,
                 )
                 print("Saved:", path, "+ metadata JSON")
                 auto_start = None
 
+        # ── Manual still capture (s key or [CAP] button) ─────────────────────
         if key == ord("s"):
             ts = time.strftime("%Y%m%d-%H%M%S")
             path = os.path.join(save_dir, f"{mode}_{ts}.png")
-            cv.imwrite(path, out)
+            cv.imwrite(path, saveable_out)
             write_capture_meta(
                 path, "key_s",
                 mode=mode, show_raw=show_raw, jerk_gate=jerk_gate,
@@ -1667,60 +1827,43 @@ def main() -> None:
                 fps=fps, alpha=alpha, nir_brightness=nir_brightness,
                 nir_b_ema=nir_b_ema, nir_use_raw_auto=nir_use_raw_auto,
                 bear_h=bear_h, bear_v=bear_v,
-                frame=out,
+                frame=saveable_out, profile_label=_profile_name,
             )
             print("Saved:", path, "+ metadata JSON")
 
-        # HUD (800x480 5-inch)
-        _hh, _ww = out.shape[:2]
-        _hud_font = cv.FONT_HERSHEY_SIMPLEX
-        _hud_fs = 0.42
-        _hud_th = 1
+        # ── L2 control chrome (on-screen only; excluded from saved rasters) ───
+        _debug_on = bool(cfg.get("debug", False))
+        _now_chrome = time.monotonic()
+        _chrome_alpha = (
+            _CHROME_ACTIVE_ALPHA
+            if _now_chrome - _last_chrome_touch_t
+               <= float(cfg.get("controls_chrome_autofade_s", 5.0))
+            else _CHROME_FADE_ALPHA
+        )
+        _chrome_state = ChromeState(
+            active_mode=mode,
+            is_recording=_recorder is not None and _recorder.is_active,
+            display_profile=_profile_name,
+            chrome_alpha=_chrome_alpha,
+            display_size=(int(display_size[0]), int(display_size[1])),
+            rec_dropped=_recorder.dropped_count if _recorder is not None else 0,
+        )
+        with _stage_profiler("chrome"):
+            display_out = draw_control_chrome(saveable_out.copy(), _chrome_state)
 
-        def _put_right(label: str, y_px: int, bgr: tuple) -> None:
-            (tw, _), _ = cv.getTextSize(label, _hud_font, _hud_fs, _hud_th)
-            x_px = max(8, _ww - tw - 10)
-            cv.putText(out, label, (x_px, y_px), _hud_font, _hud_fs, bgr, _hud_th, cv.LINE_AA)
+        # Countdown overlay on display only (never burned into saved frames)
+        if _auto_countdown_text is not None:
+            cv.putText(
+                display_out, _auto_countdown_text, (display_size[0] // 2 - 80, 48),
+                cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1,
+            )
 
-        with _stage_profiler("hud"):
-            labels = {"imx": "IMX (NIR)", "thermal": "Thermal (3DNR)", "fusion": "Fusion"}
-            raw_tag = " [RAW]" if show_raw.get(mode) else ""
-            cv.putText(out, f"{labels[mode]}{raw_tag}", (8, 22), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 1)
-            cv.putText(out, f"FPS:{fps:.0f} a:{alpha:.2f}", (display_size[0] - 155, 22),
-                       cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
-            hud_y = 44
-            tag_parts = []
-            if jerk_gate.active:
-                tag_parts.append("JERK")
-            if glare_nir or glare_th:
-                tag_parts.append("GLARE")
-            if soft_motion_active:
-                tag_parts.append("MOTION")
-            if bool(cfg.get("opt_haze_preset", False)):
-                tag_parts.append("HAZE")
-            if str(cfg.get("env_mode", "off")).strip().lower() != "off":
-                tag_parts.append(f"ENV:{env_stable_for_hud}")
-            if _lean_lk or _lean_e1 or _lean_mad:
-                tag_parts.append("LEAN")
-            if phase1_e1_enabled and not _lean_e1 and not _e1_runtime_enabled:
-                tag_parts.append("E1:OFF")
-            if tag_parts:
-                cv.putText(out, "[" + " ".join(tag_parts) + "]", (8, hud_y), cv.FONT_HERSHEY_SIMPLEX, 0.42, (180, 220, 255), 1)
-            if _hud_bear:
-                _cx, _cy = _ww // 2, _hh // 2
-                cv.line(out, (_cx - 18, _cy), (_cx + 18, _cy), (0, 220, 255), 1)
-                cv.line(out, (_cx, _cy - 18), (_cx, _cy + 18), (0, 220, 255), 1)
-                _pu, _pv = int(np.clip(a1_probe_xy[0], 0, _ww - 1)), int(np.clip(a1_probe_xy[1], 0, _hh - 1))
-                cv.circle(out, (_pu, _pv), 5, (0, 255, 255), 1)
-
-            _put_right(f"FPS:{fps:.0f}", 22, (0, 255, 0))
-            if _hud_bear:
-                _bh = f"{bear_h:+.2f}"
-                _bv = f"{bear_v:+.2f}"
-                _put_right(f"A1 dH={_bh} dV={_bv}", 44, (200, 230, 255))
-
-        # ML inference debug overlay (only when inference active and debug flag set)
-        if _ml_inference_active and _ml_shared_result is not None and bool(cfg.get("debug", False)):
+        # ── Debug overlays (ML + EI — display only; excluded from saved rasters) ─
+        # A1: EI metrics always accumulate (not gated by debug); only the overlay is.
+        # See docs/eval/ei_person_find_in_dark/DECISIONS_AND_RISKS.md Q3.
+        _ml_name1 = _ml_name2 = ""
+        _ml_p1 = _ml_p2 = 0.0
+        if _ml_inference_active and _ml_shared_result is not None and _debug_on:
             _ml_top2_hud = _ml_shared_result.get()
             _ml_name1 = (
                 _ml_classifier.label_name(_ml_top2_hud.label_int_1)
@@ -1732,15 +1875,15 @@ def main() -> None:
                 if _ml_classifier is not None
                 else f"cls{_ml_top2_hud.label_int_2}"
             )
-            _put_right(
-                f"ML:{_ml_name1} {_ml_top2_hud.proba_1:.2f} | {_ml_name2} {_ml_top2_hud.proba_2:.2f}",
-                88,
-                (180, 220, 255),
-            )
+            _ml_p1 = _ml_top2_hud.proba_1
+            _ml_p2 = _ml_top2_hud.proba_2
 
-        # EI person-in-dark — always accumulate metrics when enabled; HUD overlay requires debug=1.
-        # A1: counters moved out of debug gate so session JSON has non-null latency fields
-        # even when debug=False. See docs/eval/ei_person_find_in_dark/DECISIONS_AND_RISKS.md Q3.
+        _ei_n = 0
+        _ei_bboxes_for_hud = None
+        _ei_best_str = "--"
+        _ei_age_ms_hud = 0.0
+        _ei_inf_ms_hud = 0.0
+        _ei_stale_hud = False
         if _ei_enabled and _ei_shared is not None:
             _ei_r = _ei_shared.get()
             _ei_n = len(_ei_r.detections)
@@ -1749,30 +1892,42 @@ def main() -> None:
             if not _ei_r.stale and _ei_r.inference_ms > 0:
                 _ei_metrics["inference_ms_samples"].append(_ei_r.inference_ms)
             _ei_metrics["detections_per_frame"].append(_ei_n)
-            if bool(cfg.get("debug", False)):
-                _ei_best = f"{_ei_r.detections[0].score:.2f}" if _ei_n > 0 else "--"
-                _ei_age_ms = (time.perf_counter() - _ei_r.timestamp_monotonic) * 1000.0 if _ei_r.timestamp_monotonic > 0 else 0.0
-                _ei_stale_tag = " [stale]" if _ei_r.stale else ""
-                _put_right(
-                    f"EI: person×{_ei_n} best={_ei_best} inf={_ei_r.inference_ms:.0f}ms age={_ei_age_ms:.0f}ms{_ei_stale_tag}",
-                    110,
-                    (0, 165, 255),  # amber
+            if _debug_on:
+                _ei_best_str = f"{_ei_r.detections[0].score:.2f}" if _ei_n > 0 else "--"
+                _ei_age_ms_hud = (
+                    (time.perf_counter() - _ei_r.timestamp_monotonic) * 1000.0
+                    if _ei_r.timestamp_monotonic > 0 else 0.0
                 )
-                if _ei_draw_bbox and _ei_n > 0:
-                    _dw, _dh = out.shape[1], out.shape[0]
-                    for _det in _ei_r.detections:
-                        _bx = int((_det.cx - _det.w / 2) * _dw)
-                        _by = int((_det.cy - _det.h / 2) * _dh)
-                        _bw = max(1, int(_det.w * _dw))
-                        _bh = max(1, int(_det.h * _dh))
-                        cv.rectangle(out, (_bx, _by), (_bx + _bw, _by + _bh), (0, 165, 255), 1)
+                _ei_inf_ms_hud = _ei_r.inference_ms
+                _ei_stale_hud = _ei_r.stale
+                _ei_bboxes_for_hud = _ei_r.detections if _ei_draw_bbox else None
+
+        if _debug_on:
+            draw_debug_overlays(
+                display_out,
+                ml_active=bool(_ml_name1),
+                ml_name1=_ml_name1,
+                ml_proba1=_ml_p1,
+                ml_name2=_ml_name2,
+                ml_proba2=_ml_p2,
+                ei_enabled=_ei_enabled,
+                ei_n=_ei_n,
+                ei_best=_ei_best_str,
+                ei_inference_ms=_ei_inf_ms_hud,
+                ei_age_ms=_ei_age_ms_hud,
+                ei_stale=_ei_stale_hud,
+                ei_bboxes=_ei_bboxes_for_hud,
+            )
 
         with _stage_profiler("display"):
-            cv.imshow("SmartBinocular", out)
+            cv.imshow("SmartBinocular", display_out)
 
         # Update regardless of log guard: inference also reads prev_env_class and must not see a stale 0.
         if _ml_log_enabled or _ml_inference_active:
             _prev_ml_env_int = int(ENV_CLASS_TO_INT.get(env_stable_for_hud, ENV_INT_UNKNOWN))
+
+    if _recorder is not None and _recorder.is_active:
+        _recorder.stop()
 
     if ml_logger is not None:
         ml_logger.close()

@@ -471,7 +471,7 @@ flowchart TB
 
 ## 12. Chi tiết 8 — S10: post
 
-Khối `with _stage_profiler("blend")` trong `main` — khớp thứ tự mã, không vẽ bước “đã xoá” (chỉ bỏ qua khi tắt cấu hình). `DisplayTemporalGlareBlend`: mặc định gốc trong `config.py` là **bật** (`true`); profile `RPI_THROUGHPUT_*` có thể ghi thành **tắt** — so `CONFIG` đang merge (xem lúc chạy).
+Khối `with _stage_profiler("blend")` trong `main` — khớp thứ tự mã, không vẽ bước “đã xoá” (chỉ bỏ qua khi tắt cấu hình). `DisplayTemporalGlareBlend`: mặc định gốc trong `config.py` là **bật** (`true`); `RPI_THROUGHPUT_MAX_DEFAULTS` ghi **tắt** khi `rpi_throughput_max` — so `CONFIG` đang merge (xem lúc chạy).
 
 ```mermaid
 flowchart TB
@@ -525,11 +525,10 @@ flowchart TB
 
 ## 14. Phụ lục
 
-### A. `rpi_throughput` (gộp `CONFIG` trong `main`)
+### A. `rpi_throughput_max` (gộp `CONFIG` trong `main`)
 
-1. Nếu `rpi_throughput_max` → `RPI_THROUGHPUT_DEFAULTS` rồi `RPI_THROUGHPUT_MAX_DEFAULTS`.  
-2. Ngược lại, nếu `rpi_throughput` → chỉ tầng 1.  
-3. CLI `--pipeline lean` kết hợp với `lean_disable_*`.  
+1. Nếu `rpi_throughput_max` → một lần `cfg.update(RPI_THROUGHPUT_MAX_DEFAULTS)` (profile RPi đầy đủ: lean HUD/features + fusion/thermal/NIR aggressive).  
+2. CLI `--pipeline lean` kết hợp với `lean_disable_*`.  
 Chi tiết key: `config.py`.
 
 ### B. GitNexus
@@ -538,7 +537,7 @@ Entry: `main()` trong `src/smartbinocular/main.py`. Cần phân biệt file: `fi
 
 ### C. Bật lại chất lượng “đầy đủ” (gợi ý)
 
-Tắt `rpi_throughput` + `rpi_throughput_max` hoặc ghi đè; `nir_optical_lite: false`; bật LK/E1/MAD tùy nhu cầu. **`display_temporal_glare_enable`:** base `config.py` = `true`; profile throughput thường ghi `false` — muốn IIR chói như base thì ghi đè `true` sau khi load RPI map. `fusion_warp_work_scale: 1.0`; đo lại thời gian khung hình trên thiết bị.
+Tắt `rpi_throughput_max` trong `CONFIG` hoặc ghi đè từng key; `nir_optical_lite: false`; bật LK/E1/MAD tùy nhu cầu. **`display_temporal_glare_enable`:** base `config.py` = `true`; profile RPi max ghi `false` — muốn IIR chói như base thì ghi đè `true` sau khi merge. `fusion_warp_work_scale: 1.0`; đo lại thời gian khung hình trên thiết bị.
 
 ### D. Tài liệu liên quan
 

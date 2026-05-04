@@ -2,7 +2,7 @@
 
 Canonical baseline (locked, see DECISIONS_AND_RISKS.md Q1–Q5):
     python tools/eval_ei_person.py \\
-      --tflite person_in_dark-cpp-linux-v3-impulse-#2/tflite-model/tflite_learn_974465_7.tflite \\
+      --tflite models/ei/person_in_dark_fomo_int8.tflite \\
       --dataset data/find-person-in-the-dark/train/train \\
       --pass raw --threshold 0.8 --fit-mode crop --interp area \\
       --limit 500 --metric-primary centroid_hit \\

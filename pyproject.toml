@@ -39,6 +39,9 @@ ml-tools = [
 # Older RPi images: pip install --index-url https://www.piwheels.org/simple tflite-runtime
 # Or: sudo apt install python3-tflite-runtime
 ei = ["tflite-runtime"]
+# GPIO physical buttons (RPi4 only). Import-guarded in controls.py so Mac/CI never hard-fails.
+# Install with: pip install -e ".[gpio]"
+gpio = ["gpiozero>=1.6"]
 
 [tool.setuptools.package-data]
 smartbinocular = ["assets/*.json"]

@@ -15,6 +15,7 @@ import math
 import numpy as np
 import os
 import platform
+import re as _re
 import shutil
 import subprocess
 import time
@@ -25,6 +26,27 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 _METRICS_SCHEMA_VERSION = "1.5-opt"
+
+_HOME_PATH_RE = _re.compile(r"(/(?:Users|home)/[^/\s]+)")
+
+
+def _redact_paths(obj: Any) -> Any:
+    """Recursively sanitize a capture-sidecar dict before writing to disk.
+
+    Replaces /Users/<name>/... and /home/<name>/... with <HOME>/... in string
+    values, and drops any dict key whose name starts with ``_`` (internal state).
+    """
+    if isinstance(obj, str):
+        return _HOME_PATH_RE.sub("<HOME>", obj)
+    if isinstance(obj, dict):
+        return {k: _redact_paths(v) for k, v in obj.items() if not k.startswith("_")}
+    if isinstance(obj, list):
+        return [_redact_paths(x) for x in obj]
+    return obj
+
+
+# Public alias for use from main.py
+redact_capture_paths = _redact_paths
 
 # Allowlist of CONFIG keys included in the pipeline fingerprint SHA-256.
 # Seeded from config._VALID_OPT_OVERRIDES_KEYS; extended with global pipeline knobs.
@@ -47,7 +69,6 @@ _PIPELINE_FINGERPRINT_KEYS: frozenset = frozenset({
     "nir_optical_lite",
     "thermal_colormap_levels",
     "display_grade_mode",
-    "rpi_throughput",
     "rpi_throughput_max",
     "ml_confidence_threshold",
     "ml_posterior_ema_alpha",

@@ -1,14 +1,18 @@
 """Experimental Edge Impulse FOMO person-detection worker (observe-only).
 
-Loads the non-EON Linux bundle's .tflite
-(person_in_dark-cpp-linux-v3-impulse-#2/tflite-model/tflite_learn_974465_7.tflite)
-and runs FOMO inference in a daemon thread. The frame loop submits BGR frames via
-submit_frame(); results are read non-blocking from the shared EIDetectionResult.
+Loads the non-EON Linux bundle's INT8 FOMO ``.tflite`` (default path:
+``models/ei/person_in_dark_fomo_int8.tflite``; copy from Edge Impulse export —
+see ``models/ei/README.md``) and runs FOMO inference in a daemon thread. The
+frame loop submits **display-matched** BGR frames via ``submit_frame()`` (same
+resolution and processing as the on-screen preview for the active mode, before
+L1 HUD); results are read non-blocking from the shared ``EIDetectionResult``.
 
-Controlled by EI_PERSON_IN_DARK_ENABLED (default False). Does not affect env class
-selection or any pipeline behavior when disabled. Removal: see docs/EDGE_IMPULSE_FUTURE_WORK.md.
+Controlled by ``EI_PERSON_IN_DARK_ENABLED`` (default False). Does not affect env
+class selection or any pipeline behavior when disabled. Removal:
+``docs/EDGE_IMPULSE_FUTURE_WORK.md``.
 
-tflite_runtime is imported lazily so this module loads cleanly on systems without the wheel.
+``tflite_runtime`` is imported lazily so this module loads cleanly on systems
+without the wheel.
 """
 
 from __future__ import annotations

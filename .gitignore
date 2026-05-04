@@ -28,6 +28,8 @@ logs/
 
 # Model bundles (large; metrics *.json may still be tracked)
 models/**/*.joblib
+# Edge Impulse FOMO .tflite (copy locally from export; same artifact as legacy bundle)
+models/ei/*.tflite
 
 # ── scripts: utilities not shipped (keep README if present) ─────────────────
 scripts/*

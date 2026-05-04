@@ -4,7 +4,7 @@
 **Giải thích tường tận (thesis, tiếng Việt):** [`../docs/tables/ml/ML_GATE_RATIONALE.md`](../../docs/tables/ml/ML_GATE_RATIONALE.md) — ý nghĩa τ₁/τ₂ trong `compose_env_from_ml_top2`, isotonic, macro-F1 đêm, P90(p₂), `hint_rate_of_ml`, hạn chế.  
 **Mục tiêu:** chạy công cụ (reliability, ECE, sweep, v.v.) trên **đủ 9 `ENV_CLASSES`** để tính toán / đọc độ tin cậy **theo từng lớp**; từ đó **chọn một cặp ngưỡng toàn cục** `ml_confidence_threshold` (top-1) và `ml_secondary_confidence_threshold` (top-2) theo công thức hoặc quy tắc tổng hợp (mô tả trong luận văn). **Runtime không cần** `Dict` per-class — chỉ hai scalar.
 
-**Quyết định thiết kế:** Ngưỡng dùng **mặc định toàn cục**; cùng ý nghĩa trên mọi tầng cấu hình (CONFIG, `RPI_THROUGHPUT_DEFAULTS` / `RPI_THROUGHPUT_MAX_DEFAULTS`, …) vì đó là vài so sánh float, **không tăng độ nặng pipeline**. Không cần map lồng → **không** phát sinh bài toán shallow vs **deep merge**; nếu RPi cần số khác, ghi đè **cùng hai key float** (merge `update` bình thường).
+**Quyết định thiết kế:** Ngưỡng dùng **mặc định toàn cục**; cùng ý nghĩa trên mọi tầng cấu hình (CONFIG, `RPI_THROUGHPUT_MAX_DEFAULTS`, …) vì đó là vài so sánh float, **không tăng độ nặng pipeline**. Không cần map lồng → **không** phát sinh bài toán shallow vs **deep merge**; nếu RPi cần số khác, ghi đè **cùng hai key float** (merge `update` bình thường).
 
 ---
 

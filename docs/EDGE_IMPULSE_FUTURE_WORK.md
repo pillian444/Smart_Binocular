@@ -102,7 +102,7 @@ The MCU/EON bundle had no extractable `.tflite` and triggered a compile-time `#e
 
 ### Integration path
 
-**Primary — Path A (`tflite-runtime` in Python):** `pip install tflite-runtime`, load `tflite_learn_974465_7.tflite`, run `interpreter.invoke()` in a daemon worker thread. Smallest blast radius: one optional module, no C++ build, no subprocess. Removal is two files.
+**Primary — Path A (`tflite-runtime` in Python):** `pip install tflite-runtime`, copy the export's INT8 model to `models/ei/person_in_dark_fomo_int8.tflite` (see `models/ei/README.md`), run `interpreter.invoke()` in a daemon worker thread. Smallest blast radius: one optional module, no C++ build, no subprocess. Removal is two files.
 
 **Fallback — Path B (sidecar):** Build EI's `example-standalone-inferencing-linux` against the new bundle with `USE_FULL_TFLITE=1`. Same Python concurrency shape; only the worker's `_invoke()` body changes. Use only if `tflite-runtime` perf is unacceptable on RPi4B.
 
@@ -111,7 +111,7 @@ The MCU/EON bundle had no extractable `.tflite` and triggered a compile-time `#e
 | Env var | Default | Notes |
 |---------|---------|-------|
 | `EI_PERSON_IN_DARK_ENABLED` | `False` | Master switch |
-| `EI_PERSON_TFLITE_PATH` | `person_in_dark-cpp-linux-v3-impulse-#2/tflite-model/tflite_learn_974465_7.tflite` | |
+| `EI_PERSON_TFLITE_PATH` | `models/ei/person_in_dark_fomo_int8.tflite` | Overrides `config ei_person.tflite_path` |
 | `EI_PERSON_INFER_INTERVAL` | `10` | Submit every N optical frames (~3 Hz at 30 FPS) |
 | `EI_PERSON_FIT_MODE` | `crop` | Center-crop to square before 128×128 resize |
 | `EI_PERSON_THRESHOLD` | `0.8` | Matches `EI_CLASSIFIER_OBJECT_DETECTION_THRESHOLD` |

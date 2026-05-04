@@ -6,6 +6,12 @@
 >
 > Producer constraint (non-negotiable): no change made here may make
 > `python -m smartbinocular` heavier by default. ≤50 ms/frame budget is preserved.
+>
+> **Runtime model layout (live pipeline):** The production default is
+> `models/ei/person_in_dark_fomo_int8.tflite` (overridable via `EI_PERSON_TFLITE_PATH`).
+> Committed eval baselines under `docs/eval/ei_person_find_in_dark/` still record the
+> historical Edge Impulse export path in `params.yaml` / `summary.json` for exact replay;
+> use the same `.tflite` file copied into `models/ei/` for on-device runs.
 
 ---
 
@@ -175,7 +181,7 @@ consumed only when running `evaluate/evaluate/pascalvoc.py` for the secondary mA
 pip install -e ".[ei]"
 
 python tools/eval_ei_person.py \
-  --tflite person_in_dark-cpp-linux-v3-impulse-\#2/tflite-model/tflite_learn_974465_7.tflite \
+  --tflite models/ei/person_in_dark_fomo_int8.tflite \
   --dataset data/find-person-in-the-dark/train/train \
   --pass raw \
   --threshold 0.8 \

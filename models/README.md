@@ -4,6 +4,8 @@
 | --- | --- |
 | **`train_classifier.py`** | Train / CV / eval Random Forest ENV (`optical_only`, ablation, …) |
 | **`baseline/`** | Sau khi train, artifact lớn (`.joblib`) thường nằm local / gitignored. Repo giữ **`rf_phase1_retrain_optical12.json`** (metrics/ECE cho `docs/tables/ml/ece_*.md`). Bundle mặc định cho sweep: `models/production/env_classifier.joblib`. |
+| **`ei/`** | Edge Impulse FOMO person-in-dark INT8 model — place `person_in_dark_fomo_int8.tflite` here (gitignored; see `ei/README.md`). |
+| **`production/`** | ENV classifier bundle sidecar (`env_classifier.json`); `.joblib` usually local. |
 
 Luồng đầy đủ: [`tools/README.md`](../tools/README.md) → `split_stratified_jsonl` → `train_classifier.py`. **Sau khi train:** cập nhật sweep + ghi chú ngưỡng theo [`../docs/tables/ml/ML_GATE_RATIONALE.md`](../docs/tables/ml/ML_GATE_RATIONALE.md). **Đồ thị reliability ablation** (PNG) lưu tại [`../docs/figures/ml/ablation/`](../docs/figures/ml/ablation/) (`.joblib` / `.json` ablation trong `models/ablation/`). Khoa học / calibration backlog (tài liệu): [`../docs/research_report_20260421_thesis_improvement.md`](../docs/research_report_20260421_thesis_improvement.md), trích dẫn IEEE [`../LINK.md`](../LINK.md) §IX.
 
