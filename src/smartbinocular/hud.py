@@ -293,24 +293,24 @@ def draw_control_chrome(out: np.ndarray, state: ChromeState) -> np.ndarray:
     active_btn = _mode_to_btn(state.active_mode)
     zones = compute_hit_zones(state.display_size)
 
+    # Single composite pass: one allocation + one blend instead of 6 + 6.
+    # Pixel-equivalent to the per-button loop when zones are non-overlapping (invariant
+    # guaranteed by compute_hit_zones which lays out 6 equal-width non-overlapping cells).
+    btn_overlay = out.copy()
     for bid, x0, y0, x1, y1 in zones:
-        # Background fill
         if bid == "REC" and state.is_recording:
             bg = _BGR_BTN_REC
         elif bid in ("OPT", "THM", "FUS") and bid == active_btn:
             bg = _BGR_BTN_ACTIVE
         else:
             bg = _BGR_BTN_NORMAL
-
-        # Draw filled rect with slight addWeighted so imagery shows through
-        btn_overlay = out.copy()
         cv.rectangle(btn_overlay, (x0, y0), (x1, y1), bg, -1)
-        cv.addWeighted(btn_overlay, 0.7, out, 0.3, 0, out)
+    cv.addWeighted(btn_overlay, 0.7, out, 0.3, 0, out)
 
-        # Border
+    # Border + label pass (direct draw — no overlay needed)
+    for bid, x0, y0, x1, y1 in zones:
         cv.rectangle(out, (x0, y0), (x1, y1), (80, 80, 80), 1)
 
-        # Label
         label = _BTN_LABEL_MAP[bid]
         if bid == "PROF":
             label = f"PRF:{_prof_suffix(state.display_profile)}"

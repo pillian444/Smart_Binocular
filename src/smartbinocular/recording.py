@@ -7,11 +7,14 @@ Follows the MLLogger backpressure pattern (utils.py:284-350):
 """
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import threading
 import time
 from typing import Any, Callable, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 import cv2 as cv
 import numpy as np
@@ -136,7 +139,7 @@ class VideoRecorder:
                             self._active = False
                             break
                     except OSError:
-                        pass
+                        logger.warning("disk-size check failed — disk limit enforcement disabled", exc_info=True)
         finally:
             if writer is not None:
                 writer.release()

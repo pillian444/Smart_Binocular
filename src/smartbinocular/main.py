@@ -20,6 +20,7 @@ Notable integration fixes carried from the legacy fusion prototype:
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import queue
 import signal as sig_module
@@ -27,6 +28,8 @@ import sys
 import time
 import uuid
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 import numpy as np
 import cv2 as cv
@@ -307,6 +310,7 @@ def main() -> None:
     )
 
     if not _HAS_HARDWARE:
+        logger.error("Hardware not available. Run on Raspberry Pi with Picamera2 and spidev/smbus installed.")
         print("Hardware not available. Run on Raspberry Pi with Picamera2 and spidev/smbus installed.")
         sys.exit(1)
 
@@ -316,6 +320,10 @@ def main() -> None:
         # Fall back to the package-bundled asset
         _hpath = str(HOMOGRAPHY_PATH)
     if not os.path.exists(_hpath):
+        logger.error(
+            "Homography file not found. "
+            "Please run calibration or provide homography.json in the assets directory."
+        )
         print(
             "Homography file not found. "
             "Please run calibration or provide homography.json in the assets directory."
@@ -353,7 +361,7 @@ def main() -> None:
         "nir_optical_lite": bool(cfg.get("nir_optical_lite", False)),
         "rpi_throughput_max": bool(cfg.get("rpi_throughput_max", False)),
         "fix_nir_motion_gating": bool(cfg.get("fix_nir_motion_gating", True)),
-        "fix_thermal_detail_preserve": bool(cfg.get("fix_thermal_detail_preserve", True)),
+        "fix_thermal_detail_preserve": bool(cfg.get("fix_thermal_detail_preserve", False)),
         "env_mode": str(cfg.get("env_mode", "off")),
         "opencv_num_threads": int(cfg.get("opencv_num_threads", 4)),
         "opencv_disable_opencl": bool(cfg.get("opencv_disable_opencl", True)),
@@ -384,7 +392,7 @@ def main() -> None:
         thermal_edge_strength=float(opt_cfg_base["thermal_edge_strength"]),
         thermal_agc_low_pct=float(opt_cfg_base["thermal_agc_low_pct"]),
         thermal_agc_high_pct=float(opt_cfg_base["thermal_agc_high_pct"]),
-        detail_preserve_detect=bool(cfg.get("fix_thermal_detail_preserve", True)),
+        detail_preserve_detect=bool(cfg.get("fix_thermal_detail_preserve", False)),
         detect_raw_mix=float(cfg.get("thermal_detect_raw_mix", 0.55)),
         detail_grad_threshold=float(cfg.get("thermal_detail_grad_threshold", 9.0)),
         detail_threshold_relax=float(cfg.get("thermal_detail_threshold_relax", 3.0)),
@@ -514,10 +522,22 @@ def main() -> None:
         nir_fps=float(cfg.get("nir_capture_fps", 60.0)),
     )
 
+    # Teardown registry — each stoppable resource appends a callable here at creation time.
+    # _cleanup_all() iterates in reverse (newest-first) and is idempotent: each handler
+    # must be a no-op when called on an already-stopped resource.
+    _cleanup_registry: list = []
+
+    def _cleanup_all() -> None:
+        for fn in reversed(_cleanup_registry):
+            try:
+                fn()
+            except Exception:
+                pass
+        cv.destroyAllWindows()  # safe even if cv.namedWindow was never called
+
     def on_signal(sig, frame):
-        """SIGINT/SIGTERM: stop capture threads and exit the process."""
-        thermal_cap.stop()
-        nir_cap.stop()
+        """SIGINT/SIGTERM: run centralized teardown then exit."""
+        _cleanup_all()
         sys.exit(0)
     sig_module.signal(sig_module.SIGINT, on_signal)
     sig_module.signal(sig_module.SIGTERM, on_signal)
@@ -525,6 +545,8 @@ def main() -> None:
     print("Starting cameras...")
     thermal_cap.start()
     nir_cap.start()
+    _cleanup_registry.append(lambda: thermal_cap.stop())
+    _cleanup_registry.append(lambda: nir_cap.stop())
     time.sleep(2)
 
     # Resolve ML model path once (CONFIG + env) for manifest hash + EnvClassifier below.
@@ -577,6 +599,7 @@ def main() -> None:
         _ml_log_path = os.path.join(_ml_log_dir, f"live_{session_id}.jsonl")
         ml_logger = MLLogger(_ml_log_path, buffer_size=100, flush_interval_s=30.0)
         ml_feature_extractor = FeatureExtractor()
+        _cleanup_registry.append(lambda: ml_logger.close())
         print(f"  [ML] logging features → {_ml_log_path} (interval={int(cfg.get('ML_LOG_INTERVAL', 5))} frames)")
 
     # ── ML runtime inference init (observe-only) ─────────────────────────────
@@ -604,6 +627,9 @@ def main() -> None:
                 ema_asym=dict(cfg.get("ml_posterior_ema_asym") or {}),
             )
             _ml_infer_thread.start()
+            _cleanup_registry.append(
+                lambda: (_ml_infer_thread.stop(), _ml_infer_thread.join(timeout=1.0))
+            )
             _ml_infer_extractor = FeatureExtractor()
             _ml_inference_active = True
             print(
@@ -654,11 +680,11 @@ def main() -> None:
                 fit_mode=str(_ei_cfg.get("fit_mode", "crop")),
             )
             _ei_worker.start()
+            _cleanup_registry.append(lambda: _ei_worker.stop(timeout=1.0))
             _ei_shared = _ei_worker.get_shared()
             print(f"  [EI] person-in-dark worker started (interval={_ei_infer_interval} frames)")
         except Exception as _ei_exc:
-            import logging as _logging
-            _logging.getLogger(__name__).warning("[EI] Worker init failed: %s — continuing without it", _ei_exc)
+            logger.warning("[EI] Worker init failed: %s — continuing without it", _ei_exc)
             _ei_worker = None
             _ei_shared = None
 
@@ -669,12 +695,17 @@ def main() -> None:
     a1_probe_xy = [display_size[0] // 2, display_size[1] // 2]
 
     _mouse_router = MouseRouter(display_size=display_size)
-    _button_action: list = [None]  # [Optional[str]] — set by mouse callback, read per frame
+    # FIFO delivery up to maxsize; Full → silent drop (matches _ml_infer_queue pattern).
+    # UX note: old list[None] had last-write-wins semantics; queue delivers in arrival order.
+    # With MouseRouter's 250 ms debounce this difference is invisible in normal use.
+    _button_action_q: queue.Queue = queue.Queue(maxsize=8)
     _CHROME_ACTIVE_ALPHA: float = 0.55
     _CHROME_FADE_ALPHA: float = 0.15
     _last_chrome_touch_t: float = time.monotonic()
     _chrome_alpha: float = _CHROME_ACTIVE_ALPHA
     _recorder: Optional[VideoRecorder] = None
+    # _recorder is created dynamically (during recording); guard on None at teardown time.
+    _cleanup_registry.append(lambda: _recorder.stop(timeout=2.0) if _recorder is not None else None)
     _toast_text: Optional[str] = None
     _toast_until_t: float = 0.0
 
@@ -689,7 +720,10 @@ def main() -> None:
         nonlocal _last_chrome_touch_t
         action = _mouse_router.on_event(event, x, y)
         if action is not None:
-            _button_action[0] = action
+            try:
+                _button_action_q.put_nowait(action)
+            except queue.Full:
+                pass
             _last_chrome_touch_t = time.monotonic()
         elif event == cv.EVENT_LBUTTONDOWN and y < display_size[1] - _CHROME_BAR_HEIGHT:
             a1_probe_xy[0] = x
@@ -718,7 +752,7 @@ def main() -> None:
             f"startup profile={opt_cfg_base['name']} haze={bool(cfg.get('opt_haze_preset', False))} "
             f"display_l_max={opt_cfg_base['display_l_max']} temporal_prev={opt_cfg_base['temporal_prev_weight']:.2f} "
             f"nir_fix={bool(cfg.get('fix_nir_motion_gating', True))} "
-            f"thermal_fix={bool(cfg.get('fix_thermal_detail_preserve', True))} "
+            f"thermal_fix={bool(cfg.get('fix_thermal_detail_preserve', False))} "
             f"th_cap_blur_k={int(cfg.get('thermal_capture_blur_ksize', 1))}"
         ),
     )
@@ -857,8 +891,10 @@ def main() -> None:
                 print(f"E1/MAD detector: {_state_str} (press E to toggle)")
 
         # ── Button dispatch (from mouse [OPT]/[THM]/[FUS]/[CAP]/[REC]/[PROF]) ──
-        _action = _button_action[0]
-        _button_action[0] = None
+        try:
+            _action = _button_action_q.get_nowait()
+        except queue.Empty:
+            _action = None
         if _action == "OPT" and mode != "imx":
             mode_switch_pending = "imx"
             switch_frames_left = SWITCH_FRAMES
@@ -1354,7 +1390,7 @@ def main() -> None:
                 except queue.Full:
                     pass  # queue full — drop stale dispatch, thread will catch up
                 except Exception:  # noqa: BLE001
-                    pass  # extract or array conversion failed — skip silently
+                    logger.debug("ml feature extract failed", exc_info=True)
 
         # E1 effective state: config flag AND CLI lean AND runtime toggle ('e' key).
         _e1_active: bool = phase1_e1_enabled and not _lean_e1 and _e1_runtime_enabled
@@ -1926,22 +1962,7 @@ def main() -> None:
         if _ml_log_enabled or _ml_inference_active:
             _prev_ml_env_int = int(ENV_CLASS_TO_INT.get(env_stable_for_hud, ENV_INT_UNKNOWN))
 
-    if _recorder is not None and _recorder.is_active:
-        _recorder.stop()
-
-    if ml_logger is not None:
-        ml_logger.close()
-
-    if _ml_infer_thread is not None:
-        _ml_infer_thread.stop()
-        _ml_infer_thread.join(timeout=1.0)
-
-    if _ei_worker is not None:
-        _ei_worker.stop(timeout=1.0)
-
-    thermal_cap.stop()
-    nir_cap.stop()
-    cv.destroyAllWindows()
+    _cleanup_all()
     thesis_metrics.fusion_alpha = alpha
     thesis_metrics.record_ei_metrics(_ei_metrics if _ei_enabled else None)
     rep = thesis_metrics.finalize()
