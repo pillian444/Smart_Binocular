@@ -50,15 +50,12 @@ class HudState:
     """Immutable snapshot of HUD data for one frame.
 
     All fields read here; none are mutated. Use ``dataclasses.replace()`` to derive
-    updated states. The ``show_raw_preview`` flag is the per-mode legacy preview toggle
-    (keyboard r/R) — distinct from profile_label="RAW" which disables the enhancement
-    pipeline. Do not conflate the two.
+    updated states.
     """
     # Core display
     mode: str = "imx"                 # "imx" | "thermal" | "fusion"
     fps: float = 0.0
     alpha: float = 0.55               # fusion blend weight
-    show_raw_preview: bool = False    # per-mode raw preview (r/R key), NOT profile "raw"
     display_size: tuple = (800, 480)  # (W, H)
 
     # Alert / status tags
@@ -154,8 +151,6 @@ def draw_hud(scene_bgr: np.ndarray, state: HudState) -> np.ndarray:
     # Centre-left: mode name + raw preview indicator
     mode_labels = {"imx": "OPT", "thermal": "THM", "fusion": "FUS"}
     mode_text = mode_labels.get(state.mode, state.mode.upper())
-    if state.show_raw_preview:
-        mode_text += " [PRV]"  # PRV = raw preview (r/R key), distinct from PROFILE:RAW
     # Place mode label after clock; estimate clock width (≈12px/char at FS_LABEL 0.42)
     clock_offset = (len(state.utc_time) * 12 + 16) if (state.utc_clock_enabled and state.utc_time) else _LEFT_MARGIN
     _put(out, mode_text, clock_offset, _TOP_BAR_Y, _FS_MODE, _BGR_NUMERIC)

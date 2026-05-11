@@ -20,6 +20,7 @@ Notable integration fixes carried from the legacy fusion prototype:
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import os
 import queue
@@ -30,6 +31,45 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+# #region agent log
+def _agent_debug_log(
+    *,
+    hypothesis_id: str,
+    location: str,
+    message: str,
+    data: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Append NDJSON for debug sessions: ``.cursor/`` and ``logs/debug/`` (pulled by rsync); stderr fallback."""
+    _root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    payload = {
+        "sessionId": "04f9e8",
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "message": message,
+        "data": data or {},
+        "timestamp": int(time.time() * 1000),
+    }
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    _paths = (
+        os.path.join(_root, ".cursor", "debug-04f9e8.log"),
+        os.path.join(_root, "logs", "debug", "debug-04f9e8.ndjson"),
+    )
+    _ok = False
+    for _path in _paths:
+        try:
+            os.makedirs(os.path.dirname(_path), exist_ok=True)
+            with open(_path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+            _ok = True
+        except OSError:
+            continue
+    if not _ok:
+        print(f"[agent-debug] {line.strip()}", file=sys.stderr)
+
+
+# #endregion
 
 import numpy as np
 import cv2 as cv
@@ -171,7 +211,6 @@ def write_capture_meta(
     trigger: str,
     *,
     mode: str,
-    show_raw: Dict[str, bool],
     jerk_gate: JerkGate,
     glare_nir: bool,
     glare_th: bool,
@@ -198,12 +237,6 @@ def write_capture_meta(
     Called from the main loop on manual save, auto-timer save, and shutdown paths.
     When ``frame`` is set and ``_capture_chain`` is initialised, appends dHash and HMAC fields.
     """
-    if mode == "imx":
-        srt = bool(show_raw.get("imx"))
-    elif mode == "fusion":
-        srt = bool(show_raw.get("imx"))
-    else:
-        srt = bool(show_raw.get("thermal"))
     tag_list = []
     if jerk_gate.active:
         tag_list.append("JERK")
@@ -228,7 +261,7 @@ def write_capture_meta(
         nir_brightness=nir_brightness,
         nir_b_ema=nir_b_ema if mode in ("imx", "fusion") else None,
         nir_use_raw_auto=nir_use_raw_auto if mode in ("imx", "fusion") else None,
-        show_raw_toggle=srt,
+        show_raw_toggle=False,
         jerk_active=jerk_gate.active,
         glare_nir=glare_nir,
         glare_th=glare_th,
@@ -249,6 +282,14 @@ def write_capture_meta(
 
 def main() -> None:
     """Start cameras, run the OpenCV event/display loop, then write session metrics."""
+    import subprocess
+    try:
+        rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL).decode("utf-8").strip()
+    except Exception:
+        rev = "unknown"
+    print(f"[debug] smartbinocular loaded from: {__file__}")
+    print(f"[debug] git: {rev}")
+
     # ── CLI argument parsing ───────────────────────────────────────────────────
     # Default: no flags preserves full pipeline behaviour from CONFIG.
     import argparse
@@ -732,7 +773,7 @@ def main() -> None:
     cv.setMouseCallback("SmartBinocular", _on_mouse)
 
     NIR_B_EMA = 0.18
-    SWITCH_FRAMES = 28
+    SWITCH_FRAMES = int(max(8, min(120, int(cfg.get("mode_switch_prep_frames", 28)))))
 
     thesis_metrics = ThesisRunMetrics(
         session_id=session_id,
@@ -762,7 +803,6 @@ def main() -> None:
     nir_use_raw_auto = False   # Schmitt trigger removed; bucket dispatch handles routing
     _stable_env_class: str = "normal_night"  # tracks latest stabilized ENV_CLASS for bucket dispatch
     _nir_non_night_raw_latched: bool = False  # Schmitt: near-raw when bright; avoids flicker at ~25
-    show_raw: Dict[str, bool] = {"imx": False, "thermal": False}
     mode_switch_pending = None
     switch_frames_left = 0
     auto_start = None
@@ -805,7 +845,7 @@ def main() -> None:
     print("=" * 60)
     print("  1 = IMX (NIR)   2 = Thermal (3DNR)   3 = Fusion (NIR+Thermal)")
     print("  NIR: night → buckets A–F; else → near-RAW (bright) or CLAHE B (dim), hysteresis ~25")
-    print("  R = raw/processed   S = save   A = auto capture   +/- = fusion blend weight   Q = quit")
+    print("  R = raw/processed preview (OPT/THM; FUS toggles NIR raw vs enhanced)")
     print("  E = toggle E1/MAD detector at runtime")
     print("  (C4 + A6b blend + D2 automatic; HUD shows [JERK]/[GLARE] when active)")
     # Lean pipeline status
@@ -866,13 +906,6 @@ def main() -> None:
         elif key == ord("3") and mode != "fusion":
             mode_switch_pending = "fusion"
             switch_frames_left = SWITCH_FRAMES
-        elif key in (ord("r"), ord("R")) and mode in show_raw:
-            # Profile "raw" clamps show_raw — r/R is a no-op when profile is raw
-            if cfg.get("display_profile") == "raw":
-                pass
-            else:
-                show_raw[mode] = not show_raw[mode]
-                print(f"{mode}: {'raw' if show_raw[mode] else 'processed'}")
         elif key == ord("a"):
             auto_start = time.time()
         elif key == ord("+") or key == ord("="):
@@ -923,13 +956,20 @@ def main() -> None:
                 thesis_metrics.pipeline_config = cfg
                 _toast_text = f"PROFILE: {_current_profile.upper()}"
                 _toast_until_t = _now + 2.0
-                # Profile "raw" forces single-sensor when in fusion mode.
-                # Operator must press [FUS] or key 3 to return — no auto-restore.
-                if _current_profile == "raw" and mode == "fusion":
-                    mode_switch_pending = "imx"
-                    switch_frames_left = SWITCH_FRAMES
-                    _toast_text = "RAW: single sensor only"
-                    _toast_until_t = _now + 3.0
+                switch_frames_left = SWITCH_FRAMES
+                # #region agent log
+                _agent_debug_log(
+                    hypothesis_id="H2",
+                    location="main.py:profile_cycle",
+                    message="profile_applied",
+                    data={
+                        "profile": _current_profile,
+                        "mode": mode,
+                        "mode_switch_pending": mode_switch_pending,
+                        "switch_frames_left": switch_frames_left,
+                    },
+                )
+                # #endregion
                 print(f"[profile] → {_current_profile}")
             else:
                 print(f"[profile] rate-limited; wait {PROFILE_HOTSWAP_MIN_INTERVAL_S:.1f}s")
@@ -1002,6 +1042,19 @@ def main() -> None:
                 mode_switch_pending = None
                 shake.reset()
                 jerk_gate.reset()
+                # #region agent log
+                _agent_debug_log(
+                    hypothesis_id="H3",
+                    location="main.py:mode_switch_complete",
+                    message="entered_mode",
+                    data={
+                        "mode": mode,
+                        "from_pending": entering,
+                        "display_profile": str(cfg.get("display_profile", "")),
+                        "show_raw_imx": bool(show_raw.get("imx")),
+                    },
+                )
+                # #endregion
             fps_counter.tick()
             continue
 
@@ -1057,57 +1110,77 @@ def main() -> None:
             _nir_lite = bool(cfg.get("nir_optical_lite", False))
             _table_bucket = resolve_optical_bucket(_stable_env_class, lite=_nir_lite)
             _is_night_env = _stable_env_class in NIR_NIGHT_ENV_CLASSES
-            if not _is_night_env:
-                if _nir_non_night_raw_latched:
-                    if float(nir_brightness) < NIR_NON_NIGHT_RAW_EXIT:
-                        _nir_non_night_raw_latched = False
-                else:
-                    if float(nir_brightness) >= NIR_NON_NIGHT_RAW_ENTER:
-                        _nir_non_night_raw_latched = True
-            with _stage_profiler("nir_bucket"):
-                if _is_night_env:
-                    _bucket = _table_bucket
-                    if _bucket == "A":
-                        nir_enhanced = nir_enhancer.process(
-                            nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
-                        )
-                    elif _bucket == "B":
-                        nir_enhanced = nir_nir_night_clahe(
-                            nir_raw,
-                            clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
-                        )
-                    elif _bucket == "C":
-                        nir_enhanced = nir_anti_glare_bgr(
-                            nir_raw,
-                            high_pct=float(opt_cfg_base["nir_high_pct"]),
-                            saturate_at=float(opt_cfg_base["nir_saturate_at"]),
-                        )
-                    elif _bucket == "D":
-                        nir_enhanced = nir_dehaze_lite(
-                            nir_raw, omega=float(cfg.get("fog_dehaze_omega", 0.85)),
-                        )
-                    elif _bucket == "E":
-                        _rp = rain_processor_lite if _nir_lite else rain_processor
-                        nir_enhanced = _rp.process(nir_raw)
-                    elif _bucket == "F":
-                        _b_norm = float(nir_b_ema) / 255.0 if nir_b_ema is not None else 0.3
-                        nir_enhanced = nir_transition_blend(
-                            nir_raw, nir_enhancer, _b_norm, precomputed_small=_fc_small,
-                        )
-                    else:
-                        nir_enhanced = nir_enhancer.process(
-                            nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
-                        )
-                else:
+            # Profile RAW: force NIR passthrough regardless of bucket/env. This matches config.py contract:
+            # "raw" = no CLAHE / no HybridNIR / no fusion blend; unavoidable BGR layout only.
+            if str(cfg.get("display_profile", "quality")) == "raw":
+                nir_enhanced = nir_raw
+                _bucket = "RAW_PROFILE"
+                # #region agent log
+                _agent_debug_log(
+                    hypothesis_id="H6",
+                    location="main.py:nir_bucket",
+                    message="raw_profile_forces_passthrough",
+                    data={
+                        "mode": mode,
+                        "env_class": _stable_env_class,
+                        "table_bucket": _table_bucket,
+                        "nir_brightness": float(nir_brightness),
+                        "nir_non_night_raw_latched": bool(_nir_non_night_raw_latched),
+                    },
+                )
+                # #endregion
+            else:
+                if not _is_night_env:
                     if _nir_non_night_raw_latched:
-                        nir_enhanced = nir_raw
-                        _bucket = "RAW"
+                        if float(nir_brightness) < NIR_NON_NIGHT_RAW_EXIT:
+                            _nir_non_night_raw_latched = False
                     else:
-                        _bucket = "B"
-                        nir_enhanced = nir_nir_night_clahe(
-                            nir_raw,
-                            clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
-                        )
+                        if float(nir_brightness) >= NIR_NON_NIGHT_RAW_ENTER:
+                            _nir_non_night_raw_latched = True
+                with _stage_profiler("nir_bucket"):
+                    if _is_night_env:
+                        _bucket = _table_bucket
+                        if _bucket == "A":
+                            nir_enhanced = nir_enhancer.process(
+                                nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
+                            )
+                        elif _bucket == "B":
+                            nir_enhanced = nir_nir_night_clahe(
+                                nir_raw,
+                                clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
+                            )
+                        elif _bucket == "C":
+                            nir_enhanced = nir_anti_glare_bgr(
+                                nir_raw,
+                                high_pct=float(opt_cfg_base["nir_high_pct"]),
+                                saturate_at=float(opt_cfg_base["nir_saturate_at"]),
+                            )
+                        elif _bucket == "D":
+                            nir_enhanced = nir_dehaze_lite(
+                                nir_raw, omega=float(cfg.get("fog_dehaze_omega", 0.85)),
+                            )
+                        elif _bucket == "E":
+                            _rp = rain_processor_lite if _nir_lite else rain_processor
+                            nir_enhanced = _rp.process(nir_raw)
+                        elif _bucket == "F":
+                            _b_norm = float(nir_b_ema) / 255.0 if nir_b_ema is not None else 0.3
+                            nir_enhanced = nir_transition_blend(
+                                nir_raw, nir_enhancer, _b_norm, precomputed_small=_fc_small,
+                            )
+                        else:
+                            nir_enhanced = nir_enhancer.process(
+                                nir_raw, thermal_guide=_th_guide, precomputed_small=_fc_small,
+                            )
+                    else:
+                        if _nir_non_night_raw_latched:
+                            nir_enhanced = nir_raw
+                            _bucket = "RAW"
+                        else:
+                            _bucket = "B"
+                            nir_enhanced = nir_nir_night_clahe(
+                                nir_raw,
+                                clahe_clip_scale=float(cfg.get("nir_enhancer_clahe_clip_scale", 1.0)),
+                            )
             # BRISQUE: subsampled 1/30 on night-relevant buckets A/B/D/E (and B for non-night dim path)
             if _iqa_enabled and nir_enhanced is not None and _bucket in ("A", "B", "D", "E"):
                 _iqa_frame_idx += 1
@@ -1460,7 +1533,7 @@ def main() -> None:
         fps = fps_counter.tick()
 
         if mode == "imx":
-            use_raw = show_raw.get("imx") or nir_use_raw_auto
+            use_raw = nir_use_raw_auto
             if use_raw:
                 src = nir_raw
             else:
@@ -1495,7 +1568,7 @@ def main() -> None:
             out = cv.resize(src, display_size)
 
         elif mode == "thermal":
-            if show_raw.get("thermal"):
+            if False:
                 thermal_vis = thermal_raw
             else:
                 if thermal_denoised is not None:
@@ -1537,7 +1610,7 @@ def main() -> None:
 
         else:  # fusion
             with _stage_profiler("fusion_composite"):
-                use_raw = show_raw.get("imx") or nir_use_raw_auto
+                use_raw = nir_use_raw_auto
                 nir_src = nir_raw if use_raw else (nir_enhanced if nir_enhanced is not None else nir_raw)
                 nir_in = nir_src
                 glare_nir = False
@@ -1773,11 +1846,6 @@ def main() -> None:
             mode=mode,
             fps=fps,
             alpha=alpha,
-            # Profile "raw" clamps show_raw — per-mode preview flag is suppressed
-            show_raw_preview=(
-                False if cfg.get("display_profile") == "raw"
-                else bool(show_raw.get(mode, False))
-            ),
             display_size=(int(display_size[0]), int(display_size[1])),
             jerk_active=bool(jerk_gate.active),
             glare_nir=bool(glare_nir),
@@ -1827,7 +1895,7 @@ def main() -> None:
                 cv.imwrite(path, saveable_out)
                 write_capture_meta(
                     path, "timer_auto",
-                    mode=mode, show_raw=show_raw, jerk_gate=jerk_gate,
+                    mode=mode, jerk_gate=jerk_gate,
                     glare_nir=glare_nir, glare_th=glare_th,
                     soft_motion_active=soft_motion_active, cfg=cfg,
                     env_stable_for_hud=env_stable_for_hud,
@@ -1851,7 +1919,7 @@ def main() -> None:
             cv.imwrite(path, saveable_out)
             write_capture_meta(
                 path, "key_s",
-                mode=mode, show_raw=show_raw, jerk_gate=jerk_gate,
+                mode=mode, jerk_gate=jerk_gate,
                 glare_nir=glare_nir, glare_th=glare_th,
                 soft_motion_active=soft_motion_active, cfg=cfg,
                 env_stable_for_hud=env_stable_for_hud,

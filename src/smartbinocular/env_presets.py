@@ -590,6 +590,9 @@ def infer_env_tags_auto_rule(
     """Lightweight rule tags without ML; ``nir_gray_std`` comes from downscaled gray.
 
     ``night`` / ``low_light`` derive from ``nir_b_ema`` only (not a separate night flag).
+
+    Very low ``nir_gray_std`` on dark-night thumbnails (tiny spatial variance) does not add
+    ``haze`` when ``nir_b_ema`` is already in the night band (<25); see branch below.
     """
     tags: Set[str] = set()
     if haze_config_on:
@@ -605,7 +608,11 @@ def infer_env_tags_auto_rule(
         tags.add("glare_heavy")
     if nir_gray_std is not None:
         if nir_gray_std < std_low:
-            tags.add("haze")
+            # Downscaled NIR (FrameCache nir_gray, max_side≈128) has tiny spatial std on
+            # uniform dark scenes — not meteorological haze. Only tag haze when brightness
+            # is above the same "night" band (<25) so pitch-black nights stay normal_night.
+            if nir_b_ema is None or nir_b_ema >= 25.0:
+                tags.add("haze")
         elif nir_gray_std > std_high:
             tags.add("cluttered_bg")
         if 35.0 <= nir_gray_std <= std_high and nir_b_ema is not None and 40.0 <= nir_b_ema <= 90.0:

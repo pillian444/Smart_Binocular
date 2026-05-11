@@ -26,7 +26,6 @@ def test_hud_state_fields_exist():
     assert hasattr(state, "mode")
     assert hasattr(state, "fps")
     assert hasattr(state, "alpha")
-    assert hasattr(state, "show_raw_preview")
     # Tag flags
     assert hasattr(state, "jerk_active")
     assert hasattr(state, "glare_nir")

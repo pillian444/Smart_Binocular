@@ -75,9 +75,20 @@ def _select_frames(manifest: List[dict], n_per_class: int) -> List[dict]:
     for r in manifest:
         cls = r.get("env_class", "unknown")
         by_class.setdefault(cls, []).append(r)
+        
+    # Prioritize specific frames used in Chapter 2 for consistent visual comparison
+    priority_files = {
+        "input_000027.png",  # Glare with strong effect
+        "input_000040.png",  # Glare with mild effect
+    }
+    
     selected = []
     for cls in sorted(by_class):
-        selected.extend(by_class[cls][:n_per_class])
+        class_rows = sorted(
+            by_class[cls],
+            key=lambda r: 0 if Path(r.get("path", "")).name in priority_files else 1
+        )
+        selected.extend(class_rows[:n_per_class])
     return selected
 
 

@@ -89,6 +89,8 @@ CONFIG: Dict[str, Any] = {
     "display_profile": "quality",
     # Per-profile verified flag: False → HUD shows [UNVERIFIED] badge until owner profiles on RPi.
     "display_profile_verified": {"quality": True, "throughput": True, "raw": False},
+    # Splash frames when switching OPT/THM/FUS (streams settle + feedback). Clamped 8..120 in main.
+    "mode_switch_prep_frames": 32,
     # Network-derived coarse location (P2.5, default OFF for OPSEC).
     "display_network_location": False,
     "log_network_location": False,
