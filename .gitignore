@@ -22,6 +22,50 @@ data/find-person-in-the-dark/
 data/thermal/
 fusion_captures/
 
+# Paired evaluation local datasets and generated artifacts
+data/paired_data/
+data/raw_sensor_captures/
+data/sensor_eval/
+data/training_v2/
+data/training_v3/
+data/training_v4/
+data/sensor_eval/frames/
+data/**/frames/
+data/**/raw_frames/
+data/**/frame_dumps/
+artifacts/paired_eval/
+artifacts/runtime_paired_eval/
+artifacts/fusion_eval/
+artifacts/ml/
+artifacts/**/frames/
+artifacts/**/frame_dumps/
+artifacts/**/*.mp4
+artifacts/**/*.avi
+artifacts/**/*.mov
+artifacts/**/*.mkv
+q1_results/
+noisy_output_test/
+.git_safety_snapshots/
+
+# Large media / datasets
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.npy
+*.npz
+*.h5
+*.hdf5
+
+# Model binaries
+*.joblib
+*.pkl
+*.pt
+*.pth
+*.onnx
+*.engine
+*.tflite
+
 
 # ── ML logs & artifacts (regenerate with offline_pipeline) ─────────────────────
 # No .gitkeep placeholders — dirs are created on first write; ignore content below.
@@ -42,8 +86,13 @@ data/_staging/
 # -- Weekly report files ───────────────────────────────────────────────────────
 Thesis_report/
 weekly_report/
+HK252-DATN-142-2/
 weekly_report.md
 data/eval/nir_val/clahe_frames/
+notebooklm_handoff/
+HK252-DATN-142.zip
+HK252_DATN_20242.zip
+HK252_DATN_20242_V2.zip
 
 # ── Person in dark ───────────────────────────────────────────────────────────────
 person_in_dark-cpp-linux-v3-impulse-#2/
