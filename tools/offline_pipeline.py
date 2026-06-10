@@ -32,6 +32,7 @@ Supported datasets: image2weather, weather_time, mwd, weather11, llvip_nir,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -107,6 +108,31 @@ def _resolve_weather11_root(root: Path) -> Path:
     return root
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _dhash_bgr(bgr: np.ndarray, hash_size: int = 8) -> str:
+    gray = cv.cvtColor(bgr, cv.COLOR_BGR2GRAY)
+    resized = cv.resize(gray, (hash_size + 1, hash_size), interpolation=cv.INTER_AREA)
+    diff = resized[:, 1:] > resized[:, :-1]
+    value = 0
+    for bit in diff.flatten():
+        value = (value << 1) | int(bool(bit))
+    return f"{value:0{hash_size * hash_size // 4}x}"
+
+
+def _repo_relative(path: Path) -> str:
+    try:
+        return str(Path(path).resolve().relative_to(Path(__file__).resolve().parents[1]))
+    except ValueError:
+        return str(path)
+
+
 # Frames type: (bgr_image, thermal_raw_or_None, timestamp, original_label_or_None, sequence_reset)
 FrameYield = Tuple[np.ndarray, Optional[np.ndarray], float, Optional[str], bool]
 
@@ -173,6 +199,7 @@ class DatasetSourceBase(ABC):
     has_temporal: bool = False
     source_tag: str = "offline_unknown"
     label_mapping_key: Optional[str] = None
+    _last_image_path: Optional[Path] = None
 
     @abstractmethod
     def iter_frames(self) -> Iterator[FrameYield]:
@@ -189,6 +216,8 @@ class DatasetSourceBase(ABC):
             img = cv.imread(str(p), cv.IMREAD_COLOR)
         if img is None:
             print(f"  WARN: Could not read image: {path}", file=sys.stderr)
+        else:
+            self._last_image_path = p
         return img
 
     def _dummy_thermal(self) -> np.ndarray:
@@ -582,6 +611,7 @@ def run_pipeline(
     quiet: bool = False,
     source_kwargs: Optional[dict] = None,
     by_label_dir: Optional[Path] = None,
+    emit_source_metadata: bool = False,
 ) -> int:
     """Run extraction for one dataset. Returns number of records written."""
     SourceClass = DATASET_SOURCES[dataset]
@@ -667,7 +697,37 @@ def run_pipeline(
                     label_confidence=label_confidence,
                 )
 
-                line = json.dumps(record.to_dict()) + "\n"
+                payload = record.to_dict()
+                if emit_source_metadata:
+                    img_path = getattr(source, "_last_image_path", None)
+                    if img_path is not None:
+                        rel = _repo_relative(img_path)
+                        file_hash = _sha256_file(img_path)
+                        payload.update(
+                            {
+                                "source_dataset": dataset,
+                                "original_image_path": rel,
+                                "relative_image_id": rel,
+                                "file_sha256": file_hash,
+                                "dhash": _dhash_bgr(bgr),
+                                "split_group_id": f"file_sha256::{file_hash}",
+                                "capture_device": "offline_dataset",
+                                "metadata_status": "verified",
+                                "metadata_recovery_method": "offline_pipeline_emit_source_metadata",
+                                "metadata_missing": [],
+                            }
+                        )
+                    else:
+                        payload.update(
+                            {
+                                "source_dataset": dataset,
+                                "metadata_status": "unresolved",
+                                "metadata_recovery_method": "offline_pipeline_emit_source_metadata",
+                                "metadata_missing": ["original image path"],
+                            }
+                        )
+
+                line = json.dumps(payload) + "\n"
                 out_f.write(line)
                 written += 1
 
@@ -766,6 +826,14 @@ def main() -> None:
         ),
     )
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--emit-source-metadata",
+        action="store_true",
+        help=(
+            "Append recoverable source-image metadata to JSONL. Default output is unchanged "
+            "when this flag is absent."
+        ),
+    )
     args = parser.parse_args()
 
     skip = args.skip_null_labels and not args.keep_null_labels
@@ -814,6 +882,7 @@ def main() -> None:
         quiet=args.quiet,
         source_kwargs=source_kwargs,
         by_label_dir=args.by_label_dir,
+        emit_source_metadata=args.emit_source_metadata,
     )
 
     elapsed = time.time() - t0

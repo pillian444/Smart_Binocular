@@ -52,12 +52,75 @@ def load_mi48_gray(path: Path) -> np.ndarray:
     return gray
 
 
-def iter_gray_sequence(paths: list[Path], start: int, length: int) -> list[np.ndarray]:
+def inject_noise(
+    gray: np.ndarray,
+    *,
+    seed: int = 42,
+    noise_sigma: float = 18.0,
+    fpn_sigma: float = 8.0,
+    salt_pepper_prob: float = 0.002,
+) -> np.ndarray:
+    """Inject realistic thermal noise into the grayscale frame.
+
+    1. Temporal/Spatial Gaussian noise: simulates detector thermal noise (NETD).
+    2. Fixed-Pattern Noise (FPN): static vertical and horizontal stripes.
+    3. Salt-and-Pepper noise: simulates dead/hot sensor pixels.
+    """
+    h, w = gray.shape
+    rng = np.random.default_rng(seed)
+
+    noisy = gray.astype(np.float32)
+
+    # Static FPN offsets generated using a deterministic seed offset
+    rng_fpn = np.random.default_rng(seed // 1000 * 1000 + 999)
+    col_offsets = rng_fpn.normal(0, fpn_sigma, size=(1, w))
+    row_offsets = rng_fpn.normal(0, fpn_sigma * 0.5, size=(h, 1))
+    noisy = noisy + col_offsets + row_offsets
+
+    # Temporal Gaussian noise
+    gauss = rng.normal(0, noise_sigma, size=(h, w))
+    noisy = noisy + gauss
+
+    noisy = np.clip(noisy, 0, 255).astype(np.uint8)
+
+    # Salt & Pepper
+    if salt_pepper_prob > 0:
+        num_salt = int(np.ceil(salt_pepper_prob * h * w * 0.5))
+        coords_salt = [rng.integers(0, i, num_salt) for i in (h, w)]
+        noisy[coords_salt[0], coords_salt[1]] = 255
+
+        num_pepper = int(np.ceil(salt_pepper_prob * h * w * 0.5))
+        coords_pepper = [rng.integers(0, i, num_pepper) for i in (h, w)]
+        noisy[coords_pepper[0], coords_pepper[1]] = 0
+
+    return noisy
+
+
+def iter_gray_sequence(
+    paths: list[Path],
+    start: int,
+    length: int,
+    *,
+    inject_noise_flag: bool = False,
+    noise_sigma: float = 18.0,
+    fpn_sigma: float = 8.0,
+    salt_pepper_prob: float = 0.002,
+    base_seed: int = 42,
+) -> list[np.ndarray]:
     if not paths:
         raise ValueError("No image paths")
     seq: list[np.ndarray] = []
     for i in range(length):
-        seq.append(load_mi48_gray(paths[(start + i) % len(paths)]))
+        gray = load_mi48_gray(paths[(start + i) % len(paths)])
+        if inject_noise_flag:
+            gray = inject_noise(
+                gray,
+                seed=base_seed + i,
+                noise_sigma=noise_sigma,
+                fpn_sigma=fpn_sigma,
+                salt_pepper_prob=salt_pepper_prob,
+            )
+        seq.append(gray)
     return seq
 
 
@@ -116,6 +179,14 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=42, help="RNG for choosing sequence starts")
     ap.add_argument("--scale", type=int, default=5, help="Nearest-neighbor upscale for display")
     ap.add_argument("--dpi", type=int, default=150, help="Figure DPI")
+    ap.add_argument(
+        "--inject-noise",
+        action="store_true",
+        help="Programmatically inject realistic thermal sensor noise (Gaussian + FPN + Salt-and-Pepper).",
+    )
+    ap.add_argument("--noise-sigma", type=float, default=18.0)
+    ap.add_argument("--fpn-sigma", type=float, default=8.0)
+    ap.add_argument("--salt-pepper-prob", type=float, default=0.002)
     args = ap.parse_args()
 
     try:
@@ -139,6 +210,13 @@ def main() -> int:
         print(f"ERROR: need at least 2 PNGs under {inp}", file=sys.stderr)
         return 1
 
+    # Fix sorting for non-zero-padded filenames like image_1.png, image_10.png
+    try:
+        if all(p.stem.startswith("image_") for p in paths):
+            paths = sorted(paths, key=lambda p: int(p.stem.split("_")[1]))
+    except Exception:
+        pass
+
     rng = np.random.default_rng(args.seed)
     cmap_lv = int(CONFIG.get("thermal_colormap_levels", 256))
     if cmap_lv not in (32, 64, 128, 256):
@@ -153,7 +231,16 @@ def main() -> int:
         axes = np.asarray([axes])
 
     for row, start in enumerate(starts[: args.rows]):
-        seq = iter_gray_sequence(paths, int(start), args.sequence_length)
+        seq = iter_gray_sequence(
+            paths,
+            int(start),
+            args.sequence_length,
+            inject_noise_flag=args.inject_noise,
+            noise_sigma=args.noise_sigma,
+            fpn_sigma=args.fpn_sigma,
+            salt_pepper_prob=args.salt_pepper_prob,
+            base_seed=args.seed,
+        )
         proc = build_processor()
         denoised, enhanced, heat, _fg = run_sequence(proc, seq)
         raw_last = seq[-1]

@@ -729,8 +729,13 @@ def main() -> None:
             _ei_worker = None
             _ei_shared = None
 
-    cv.namedWindow("SmartBinocular", cv.WINDOW_NORMAL)
-    cv.resizeWindow("SmartBinocular", *display_size)
+    cv.namedWindow("SmartBinocular", cv.WINDOW_NORMAL | cv.WINDOW_GUI_NORMAL)
+    cv.setWindowProperty("SmartBinocular", cv.WND_PROP_FULLSCREEN, cv.WINDOW_FULLSCREEN)
+    cv.imshow("SmartBinocular", np.zeros((display_size[1], display_size[0], 3), dtype=np.uint8))
+    cv.waitKey(200)
+    # Let Openbox handle fullscreen natively via lxde-pi-rc.xml
+
+    # OS-level brute force fallback moved to end of initialization
 
     # S1: default bearing reference is display centre; left click moves the probe pixel.
     a1_probe_xy = [display_size[0] // 2, display_size[1] // 2]
@@ -892,6 +897,8 @@ def main() -> None:
     _fuse_hm_f    = np.empty((_nh_fuse, _nw_fuse, 3), dtype=np.float32)
     _fuse_out_f   = np.empty((_nh_fuse, _nw_fuse, 3), dtype=np.float32)
     _fuse_alpha_f = np.empty((_nh_fuse, _nw_fuse),    dtype=np.float32)  # fg_mask scalar alpha
+
+    # Native OpenCV fullscreen property applied during initialization.
 
     while True:
         key = cv.waitKey(1) & 0xFF

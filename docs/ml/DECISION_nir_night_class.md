@@ -28,3 +28,13 @@ Required next evidence:
 - manually labeled paired night/NIR frames,
 - domain-shift and labeled-eval tables stratified by pairing tier/session,
 - RPi4 latency evidence before production migration.
+
+## Phase 1 Evidence Freeze
+
+The final evidence freeze does not add trusted `nir_night` support. The current
+agent-reviewed subset focuses on morning raw sensor frames and paired backlit
+frames; modality remains `unknown_optical`.
+
+Decision remains: keep `nir_night` because it is deployment-relevant, but mark
+accuracy as unvalidated until confirmed NIR modality and user-confirmed night
+labels exist.
